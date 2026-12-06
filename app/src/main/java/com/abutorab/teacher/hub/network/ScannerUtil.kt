@@ -83,7 +83,6 @@ object ScannerUtil {
         try {
             val response = RetrofitClient.service.generateContent(apiKey, request)
             val text = response.candidates?.firstOrNull()?.content?.parts?.firstOrNull()?.text ?: return@withContext Result.failure(Exception("Empty API Response"))
-            Log.d("ScannerUtil", "Raw API Response: ${text}")
             
             val cleanedText = text.replace("```json", "").replace("```", "").trim()
             

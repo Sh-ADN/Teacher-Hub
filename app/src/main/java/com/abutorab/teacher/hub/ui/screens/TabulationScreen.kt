@@ -39,6 +39,7 @@ fun TabulationScreen(viewModel: TeacherViewModel, onNavigateToMarksheet: (Int) -
     val tabulationData by viewModel.tabulationData.collectAsStateWithLifecycle()
     val allSubjectsRaw by viewModel.allSubjects.collectAsStateWithLifecycle()
     val selectedTerm by viewModel.selectedTerm.collectAsStateWithLifecycle()
+    val ardhoPercent by viewModel.ardhoPercent.collectAsStateWithLifecycle()
     val ardhoMarks by viewModel.ardhoMarks.collectAsStateWithLifecycle()
     val barshikMarks by viewModel.barshikMarks.collectAsStateWithLifecycle()
 
@@ -138,14 +139,19 @@ fun TabulationScreen(viewModel: TeacherViewModel, onNavigateToMarksheet: (Int) -
                                     } else {
                                         val ardhoTotal = (ardhoMark?.mcq ?: 0) + (ardhoMark?.written ?: 0) + (ardhoMark?.practical ?: 0)
                                         val barshikTotal = (barshikMark?.mcq ?: 0) + (barshikMark?.written ?: 0) + (barshikMark?.practical ?: 0)
-                                        val twoTermTotal = ardhoTotal + barshikTotal
-                                        val exactAvg = twoTermTotal / 2.0
-                                        val exactAvgStr = if (exactAvg % 1.0 == 0.0) exactAvg.toInt().toString() else exactAvg.toString()
 
-                                        val prefix = NumeralFormat.localize("$twoTermTotal÷2=", true)
-                                        val avgPart = NumeralFormat.localize(exactAvgStr, true)
+                                        val exactTotal = (ardhoTotal * ardhoPercent / 100.0) + (barshikTotal * (100 - ardhoPercent) / 100.0)
+                                        val roundedTotal = exactTotal.roundToInt()
+                                        val exactTotalStr = if (exactTotal % 1.0 == 0.0) exactTotal.toInt().toString() else exactTotal.toString()
 
-                                        val isFail = (exactAvg < subj.passMarks) || (calculateGrade(exactAvg.roundToInt(), subj.maxMarks).point == 0.0)
+                                        val prefix = if (ardhoPercent == 50) {
+                                            NumeralFormat.localize("${ardhoTotal + barshikTotal}÷2=", true)
+                                        } else {
+                                            NumeralFormat.localize("$ardhoTotal($ardhoPercent%)+$barshikTotal(${100-ardhoPercent}%)=", true)
+                                        }
+                                        val totalPart = NumeralFormat.localize(exactTotalStr, true)
+
+                                        val isFail = (exactTotal < subj.passMarks) || (calculateGrade(roundedTotal, subj.maxMarks).point == 0.0)
 
                                         val cellAnnotated = buildAnnotatedString {
                                             append(prefix)
@@ -157,10 +163,10 @@ fun TabulationScreen(viewModel: TeacherViewModel, onNavigateToMarksheet: (Int) -
                                                         fontWeight = FontWeight.SemiBold
                                                     )
                                                 ) {
-                                                    append(avgPart)
+                                                    append(totalPart)
                                                 }
                                             } else {
-                                                append(avgPart)
+                                                append(totalPart)
                                             }
                                         }
                                         DataCell(cellAnnotated, width)
@@ -173,7 +179,7 @@ fun TabulationScreen(viewModel: TeacherViewModel, onNavigateToMarksheet: (Int) -
                                     if (subj.hasPractical) textParts.add(sr?.practical?.toString() ?: "-")
                                     val text = textParts.joinToString("+") + if (textParts.size > 1) "=${sr?.total ?: "-"}" else ""
 
-                                    val isFail = sr?.grade?.point == 0.0 && sr.total > 0
+                                    val isFail = sr?.isEntered == true && sr.grade.point == 0.0
                                     val cellColor = if (isFail) FailRed else MaterialTheme.colorScheme.onSurface
                                     DataCell(text, width, color = cellColor)
                                 }

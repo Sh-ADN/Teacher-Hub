@@ -12,7 +12,8 @@ data class SubjectResult(
 ) {
     val subjectId: String get() = subject.id
     val total: Int get() = (mcq ?: 0) + (written ?: 0) + (practical ?: 0)
-    val grade: Grade get() = calculateGrade(total, subject.maxMarks)
+    val grade: Grade get() = calculateGrade(total, subject.maxMarks, subject.passMarks)
+    val isEntered: Boolean get() = mcq != null || written != null || practical != null
 }
 
 data class StudentWithMark(
@@ -51,7 +52,7 @@ data class TabulationRow(
     val grade: String get() = finalGrade
     val subjectMarksMap: Map<String, MarkEntity?>
         get() = results.mapValues { (_, res) ->
-            if (res.mcq != null || res.written != null || res.practical != null) {
+            if (res.isEntered) {
                 MarkEntity(
                     rollNumber = student.rollNumber,
                     subjectId = res.subject.id,

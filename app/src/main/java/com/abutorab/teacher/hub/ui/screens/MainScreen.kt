@@ -15,6 +15,8 @@ import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,7 +45,18 @@ enum class AppScreen(val title: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(viewModel: TeacherViewModel) {
-    val backStack = remember { mutableStateListOf(AppScreen.TABULATION) }
+    val backStack = rememberSaveable(
+        saver = listSaver(
+            save = { stateList -> stateList.map { it.name } },
+            restore = { restoredNames ->
+                mutableStateListOf<AppScreen>().apply {
+                    addAll(restoredNames.map { AppScreen.valueOf(it) })
+                }
+            }
+        )
+    ) {
+        mutableStateListOf(AppScreen.TABULATION)
+    }
     val currentScreen = backStack.last()
 
     fun navigateTo(screen: AppScreen) {

@@ -7,7 +7,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -30,8 +30,12 @@ class MainActivity : ComponentActivity() {
                 else -> isSystemInDarkTheme()
             }
             TeacherHubTheme(darkTheme = isDark) {
-                var pickedYear by remember { mutableStateOf<Int?>(null) }
-                var pickedTerm by remember { mutableStateOf<String?>(null) }
+                var pickedYear by rememberSaveable { mutableStateOf<Int?>(null) }
+                var pickedTerm by rememberSaveable { mutableStateOf<String?>(null) }
+
+                if (pickedYear != null && pickedTerm != null) {
+                    viewModel.setYearAndTerm(pickedYear!!, pickedTerm!!)
+                }
 
                 when {
                     pickedYear == null -> {

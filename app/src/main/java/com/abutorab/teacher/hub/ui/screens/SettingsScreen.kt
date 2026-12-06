@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.abutorab.teacher.hub.domain.TeacherViewModel
+import com.abutorab.teacher.hub.sync.SyncStatus
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -39,6 +40,7 @@ fun SettingsScreen(
     val schoolName by viewModel.schoolName.collectAsStateWithLifecycle()
     val userEmail by viewModel.userEmail.collectAsStateWithLifecycle()
     val showSyncConflictDialog by viewModel.showSyncConflictDialog.collectAsStateWithLifecycle()
+    val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
     
     val uriHandler = LocalUriHandler.current
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -111,6 +113,46 @@ fun SettingsScreen(
 
                 HorizontalDivider()
 
+                // Cloud Sync Status Banner
+                when (val status = syncStatus) {
+                    is SyncStatus.Syncing -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text("Syncing changes with cloud...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    is SyncStatus.Synced -> {
+                        val dateStr = android.text.format.DateFormat.format("hh:mm a, dd MMM yyyy", status.timestamp).toString()
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.CloudDone, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                            Text("Last synced: $dateStr", style = MaterialTheme.typography.bodySmall, color = animatedOnSurfaceVariant)
+                        }
+                    }
+                    is SyncStatus.Error -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.CloudOff, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                            Text("Sync error: ${status.message}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    is SyncStatus.Idle -> {
+                        if (isLoggedIn) {
+                            Text("Cloud sync ready", style = MaterialTheme.typography.bodySmall, color = animatedOnSurfaceVariant)
+                        }
+                    }
+                }
+
                 if (isLoggedIn) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -144,7 +186,6 @@ fun SettingsScreen(
                         Text("Sync Now")
                     }
                 } else {
-                    
                     Button(
                         onClick = { viewModel.signInWithGoogle(context) },
                         modifier = Modifier.fillMaxWidth(),
@@ -383,8 +424,6 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(16.dp))
     }
-
-    // Google Sign-in Dialog
 
     // Edit Profile Dialog
     if (showProfileDialog) {

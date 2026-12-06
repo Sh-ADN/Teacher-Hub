@@ -14,27 +14,25 @@ object CalculationUtils {
         val ardho = ardhoMarks.find { it.rollNumber == rollNumber && it.subjectId == subjectId && it.year == year && it.term == "ARDHOBARSHIK" }
         val barshik = barshikMarks.find { it.rollNumber == rollNumber && it.subjectId == subjectId && it.year == year && it.term == "BARSHIK" }
 
-        if (ardho == null && barshik == null) return null
+        val hasArdho = ardho != null && (ardho.mcq != null || ardho.written != null || ardho.practical != null)
+        val hasBarshik = barshik != null && (barshik.mcq != null || barshik.written != null || barshik.practical != null)
 
-        val mcq = calculateCombined(ardho?.mcq, barshik?.mcq, ardhoPercent)
-        val written = calculateCombined(ardho?.written, barshik?.written, ardhoPercent)
-        val practical = calculateCombined(ardho?.practical, barshik?.practical, ardhoPercent)
+        if (!hasArdho && !hasBarshik) return null
+
+        val ardhoTotal = (ardho?.mcq ?: 0) + (ardho?.written ?: 0) + (ardho?.practical ?: 0)
+        val barshikTotal = (barshik?.mcq ?: 0) + (barshik?.written ?: 0) + (barshik?.practical ?: 0)
+
+        val exactTotal = (ardhoTotal * ardhoPercent / 100.0) + (barshikTotal * (100 - ardhoPercent) / 100.0)
+        val roundedTotal = exactTotal.roundToInt()
 
         return MarkEntity(
             rollNumber = rollNumber,
             subjectId = subjectId,
             year = year,
             term = "SOMONNITO",
-            mcq = mcq,
-            written = written,
-            practical = practical
+            mcq = null,
+            written = roundedTotal,
+            practical = null
         )
-    }
-
-    private fun calculateCombined(ardhoVal: Int?, barshikVal: Int?, ardhoPercent: Int): Int? {
-        if (ardhoVal == null && barshikVal == null) return null
-        val ardhoScore = ardhoVal ?: 0
-        val barshikScore = barshikVal ?: 0
-        return ((ardhoScore * ardhoPercent / 100.0) + (barshikScore * (100 - ardhoPercent) / 100.0)).roundToInt()
     }
 }

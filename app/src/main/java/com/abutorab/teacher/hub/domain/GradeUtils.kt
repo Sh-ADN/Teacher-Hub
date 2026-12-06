@@ -2,7 +2,10 @@ package com.abutorab.teacher.hub.domain
 
 data class Grade(val letter: String, val point: Double)
 
-fun calculateGrade(total: Int, outOf: Int = 100): Grade {
+fun calculateGrade(total: Int, outOf: Int = 100, passMarks: Int? = null): Grade {
+    if (outOf <= 0) return Grade("F", 0.0)
+    if (passMarks != null && total < passMarks) return Grade("F", 0.0)
+
     val percentage = (total.toDouble() / outOf) * 100
 
     return when {

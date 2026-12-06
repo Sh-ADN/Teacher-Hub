@@ -189,17 +189,29 @@ fun StudentsScreen(viewModel: TeacherViewModel) {
                         label = { Text("Student Name") },
                         singleLine = true
                     )
+                    if (st == null) {
+                        val typedRoll = rollText.toIntOrNull()
+                        val existing = if (typedRoll != null) students.find { it.rollNumber == typedRoll } else null
+                        if (existing != null) {
+                            Text(
+                                text = "Roll ${existing.rollNumber} already exists — saving will only update the name, marks will be kept",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         val roll = rollText.toIntOrNull()
-                        if (roll != null && name.isNotBlank()) {
+                        val trimmedName = name.trim()
+                        if (roll != null && trimmedName.isNotBlank()) {
                             if (st == null) {
-                                viewModel.addStudent(roll, name)
+                                viewModel.addStudent(roll, trimmedName)
                             } else {
-                                viewModel.updateStudent(StudentEntity(roll, name))
+                                viewModel.updateStudent(st.copy(name = trimmedName))
                             }
                             showAddDialog = false
                             editingStudent = null

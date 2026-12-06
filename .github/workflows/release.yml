@@ -52,15 +52,11 @@ jobs:
             fi
           fi
           NEW_NAME="${MAJOR}.${MINOR}"
-          CODE_COUNT=$(git tag --list 'v*.*' | wc -l)
-          NEW_CODE=$((CODE_COUNT + 1))
+          NEW_CODE=$((GITHUB_RUN_NUMBER + 10))
           echo "code=$NEW_CODE" >> $GITHUB_OUTPUT
           echo "name=$NEW_NAME" >> $GITHUB_OUTPUT
           echo "tag=v$NEW_NAME" >> $GITHUB_OUTPUT
           echo "FINAL computed: name=$NEW_NAME code=$NEW_CODE tag=v$NEW_NAME"
-
-      - name: Create .env file
-        run: echo "GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}" > .env
 
       - name: Decode release keystore
         run: |
@@ -82,6 +78,9 @@ jobs:
               exit 1
             fi
           fi
+
+      - name: Run unit tests
+        run: gradle testDebugUnitTest
 
       - name: Build release APK
         env:

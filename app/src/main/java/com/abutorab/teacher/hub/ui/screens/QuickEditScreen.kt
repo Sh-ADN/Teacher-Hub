@@ -40,8 +40,10 @@ import com.abutorab.teacher.hub.data.SubjectEntity
 import com.abutorab.teacher.hub.domain.TeacherViewModel
 import com.abutorab.teacher.hub.network.ScanResultItem
 import com.abutorab.teacher.hub.network.ScannerUtil
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,13 +75,22 @@ fun QuickEditScreen(viewModel: TeacherViewModel) {
         if (uri != null) {
             isScanning = true
             coroutineScope.launch {
-                val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    val source = ImageDecoder.createSource(context.contentResolver, uri)
-                    ImageDecoder.decodeBitmap(source)
-                } else {
-                    @Suppress("DEPRECATION")
-                    MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+                val bitmap = try {
+                    withContext(Dispatchers.IO) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            val source = ImageDecoder.createSource(context.contentResolver, uri)
+                            ImageDecoder.decodeBitmap(source)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+                        }
+                    }
+                } catch (e: Exception) {
+                    isScanning = false
+                    Toast.makeText(context, "Failed to decode image: ${e.message}", Toast.LENGTH_LONG).show()
+                    return@launch
                 }
+
                 val result = ScannerUtil.scanMarksheet(bitmap, geminiApiKey)
                 isScanning = false
                 result.fold(
@@ -138,12 +149,14 @@ fun QuickEditScreen(viewModel: TeacherViewModel) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
 
-        if (scanResults != null) {
+        if (scanResults != null && selectedSubject != null) {
             AIScanDialog(
                 results = scanResults!!,
+                subject = selectedSubject!!,
+                validRolls = allStudents.map { it.rollNumber }.toSet(),
                 onDismiss = { scanResults = null },
-                onApplyAll = { results ->
-                    results.forEach { res ->
+                onApplyValid = { validResults ->
+                    validResults.forEach { res ->
                         viewModel.saveMark(res.roll, res.mcq, res.written, res.practical)
                     }
                     scanResults = null
@@ -288,6 +301,48 @@ fun StudentMarkRow(
 
     val cardRequester = remember { BringIntoViewRequester() }
 
+    var mcqText by remember(item.mark?.mcq) { mutableStateOf(item.mark?.mcq?.toString() ?: "") }
+    var writtenText by remember(item.mark?.written) { mutableStateOf(item.mark?.written?.toString() ?: "") }
+    var practicalText by remember(item.mark?.practical) { mutableStateOf(item.mark?.practical?.toString() ?: "") }
+
+    fun normalizeDigits(input: String): String {
+        val bengali = charArrayOf('০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯')
+        val english = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9')
+        var res = input
+        for (i in bengali.indices) {
+            res = res.replace(bengali[i], english[i])
+        }
+        return res
+    }
+
+    fun parseAndValidate(input: String, max: Int): Int? {
+        val normalized = normalizeDigits(input).trim()
+        if (normalized.isEmpty()) return null
+        val num = normalized.toIntOrNull() ?: return null
+        if (num < 0 || num > max) return null
+        return num
+    }
+
+    val flushMarks = {
+        val m = if (subject.hasMcq) parseAndValidate(mcqText, subject.maxMcq) else null
+        val w = if (subject.hasWritten) parseAndValidate(writtenText, subject.maxWritten) else null
+        val p = if (subject.hasPractical) parseAndValidate(practicalText, subject.maxPractical) else null
+        onMarkChanged(m, w, p)
+    }
+
+    LaunchedEffect(mcqText, writtenText, practicalText) {
+        if (!isInitialLoad) {
+            delay(500)
+            flushMarks()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            flushMarks()
+        }
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -324,10 +379,6 @@ fun StudentMarkRow(
                     .padding(top = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                var mcqText by remember(item.mark?.mcq) { mutableStateOf(item.mark?.mcq?.toString() ?: "") }
-                var writtenText by remember(item.mark?.written) { mutableStateOf(item.mark?.written?.toString() ?: "") }
-                var practicalText by remember(item.mark?.practical) { mutableStateOf(item.mark?.practical?.toString() ?: "") }
-
                 var mcqFocused by remember { mutableStateOf(false) }
                 var writtenFocused by remember { mutableStateOf(false) }
                 var practicalFocused by remember { mutableStateOf(false) }
@@ -342,17 +393,20 @@ fun StudentMarkRow(
                     OutlinedTextField(
                         value = mcqText,
                         onValueChange = { newVal ->
-                            val parsed = newVal.toIntOrNull()
-                            if (newVal.isEmpty() || (parsed != null && parsed <= subject.maxMcq)) {
-                                mcqText = newVal
-                                onMarkChanged(newVal.toIntOrNull(), writtenText.toIntOrNull(), practicalText.toIntOrNull())
+                            val normalized = normalizeDigits(newVal).filter { it.isDigit() }
+                            val num = normalized.toIntOrNull()
+                            if (normalized.isEmpty() || (num != null && num >= 0 && num <= subject.maxMcq)) {
+                                mcqText = normalized
                             }
                         },
                         label = { Text("MCQ (${subject.maxMcq})", color = animatedOnSurfaceVariant) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
                         modifier = Modifier
                             .weight(1f)
-                            .onFocusEvent { mcqFocused = it.isFocused },
+                            .onFocusEvent {
+                                mcqFocused = it.isFocused
+                                if (!it.isFocused) flushMarks()
+                            },
                         singleLine = true,
                         isError = (mcqText.toIntOrNull() ?: 0) > subject.maxMcq,
                         colors = OutlinedTextFieldDefaults.colors(
@@ -370,17 +424,20 @@ fun StudentMarkRow(
                     OutlinedTextField(
                         value = writtenText,
                         onValueChange = { newVal ->
-                            val parsed = newVal.toIntOrNull()
-                            if (newVal.isEmpty() || (parsed != null && parsed <= subject.maxWritten)) {
-                                writtenText = newVal
-                                onMarkChanged(mcqText.toIntOrNull(), newVal.toIntOrNull(), practicalText.toIntOrNull())
+                            val normalized = normalizeDigits(newVal).filter { it.isDigit() }
+                            val num = normalized.toIntOrNull()
+                            if (normalized.isEmpty() || (num != null && num >= 0 && num <= subject.maxWritten)) {
+                                writtenText = normalized
                             }
                         },
                         label = { Text("Written (${subject.maxWritten})", color = animatedOnSurfaceVariant) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
                         modifier = Modifier
                             .weight(1f)
-                            .onFocusEvent { writtenFocused = it.isFocused },
+                            .onFocusEvent {
+                                writtenFocused = it.isFocused
+                                if (!it.isFocused) flushMarks()
+                            },
                         singleLine = true,
                         isError = (writtenText.toIntOrNull() ?: 0) > subject.maxWritten,
                         colors = OutlinedTextFieldDefaults.colors(
@@ -398,17 +455,20 @@ fun StudentMarkRow(
                     OutlinedTextField(
                         value = practicalText,
                         onValueChange = { newVal ->
-                            val parsed = newVal.toIntOrNull()
-                            if (newVal.isEmpty() || (parsed != null && parsed <= subject.maxPractical)) {
-                                practicalText = newVal
-                                onMarkChanged(mcqText.toIntOrNull(), writtenText.toIntOrNull(), newVal.toIntOrNull())
+                            val normalized = normalizeDigits(newVal).filter { it.isDigit() }
+                            val num = normalized.toIntOrNull()
+                            if (normalized.isEmpty() || (num != null && num >= 0 && num <= subject.maxPractical)) {
+                                practicalText = normalized
                             }
                         },
                         label = { Text("Prac (${subject.maxPractical})", color = animatedOnSurfaceVariant) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
                         modifier = Modifier
                             .weight(1f)
-                            .onFocusEvent { practicalFocused = it.isFocused },
+                            .onFocusEvent {
+                                practicalFocused = it.isFocused
+                                if (!it.isFocused) flushMarks()
+                            },
                         singleLine = true,
                         isError = (practicalText.toIntOrNull() ?: 0) > subject.maxPractical,
                         colors = OutlinedTextFieldDefaults.colors(

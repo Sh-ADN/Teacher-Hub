@@ -15,13 +15,13 @@ interface TeacherDao {
     @Query("SELECT * FROM students WHERE year = :year ORDER BY rollNumber ASC")
     fun getStudentsByYear(year: Int): Flow<List<StudentEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertStudent(student: StudentEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertStudents(students: List<StudentEntity>)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertStudentsReplace(students: List<StudentEntity>)
 
     @Update
@@ -130,7 +130,9 @@ abstract class TeacherDatabase : RoomDatabase() {
                     TeacherDatabase::class.java,
                     "teacherhub_database"
                 )
-                    .fallbackToDestructiveMigration()
+                    // NOTE: NEVER add .fallbackToDestructiveMigration() here.
+                    // Any future schema change MUST increment version and add a Migration(version, nextVersion) object
+                    // to prevent erasing user data on existing installed devices.
                     .build()
                 INSTANCE = instance
                 instance
