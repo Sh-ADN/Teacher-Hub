@@ -205,7 +205,7 @@ fun MarksheetCard(row: TabulationRow, allSubjects: List<SubjectEntity>, termText
                         valueColor = if (row.finalGpa == 0.0 && !isNoMarks) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
                         localize = false
                     )
-                    SummaryStat("Rank", row.meritPosition.toString(), localize = false)
+                    SummaryStat("Rank", if (row.meritPosition <= 0) "-" else row.meritPosition.toString(), localize = false)
                 }
             }
         }
@@ -244,9 +244,9 @@ fun MarksheetCard(row: TabulationRow, allSubjects: List<SubjectEntity>, termText
                                 color = if (!isEntered) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f)
                             )
-                            LedgerValueCell(sr?.mcq?.toString() ?: "-", Modifier.width(42.dp))
-                            LedgerValueCell(sr?.written?.toString() ?: "-", Modifier.width(42.dp))
-                            LedgerValueCell(sr?.practical?.toString() ?: "-", Modifier.width(42.dp))
+                            LedgerValueCell(sr?.activeMcq?.toString() ?: "-", Modifier.width(42.dp))
+                            LedgerValueCell(sr?.activeWritten?.toString() ?: "-", Modifier.width(42.dp))
+                            LedgerValueCell(sr?.activePractical?.toString() ?: "-", Modifier.width(42.dp))
                             LedgerValueCell(
                                 if (!isEntered) "-" else com.abutorab.teacher.hub.data.CalculationUtils.formatMark(sr.total),
                                 Modifier.width(46.dp),

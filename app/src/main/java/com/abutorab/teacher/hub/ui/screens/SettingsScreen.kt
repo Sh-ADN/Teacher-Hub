@@ -47,6 +47,7 @@ fun SettingsScreen(
 
     var showProfileDialog by remember { mutableStateOf(false) }
     var showResetSubjectsDialog by remember { mutableStateOf(false) }
+    var showSignOutDialog by remember { mutableStateOf(false) }
 
     val animatedSurfaceVariant by animateColorAsState(targetValue = MaterialTheme.colorScheme.surfaceVariant, animationSpec = tween(300))
     val animatedOnSurfaceVariant by animateColorAsState(targetValue = MaterialTheme.colorScheme.onSurfaceVariant, animationSpec = tween(300))
@@ -165,7 +166,7 @@ fun SettingsScreen(
                             Text("Edit Profile")
                         }
                         TextButton(
-                            onClick = { viewModel.signOut(context) },
+                            onClick = { showSignOutDialog = true },
                             colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
                         ) {
                             Icon(Icons.Default.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -502,6 +503,50 @@ fun SettingsScreen(
                     Text("Pull Cloud Data")
                 }
             }
+        )
+    }
+
+    if (showSignOutDialog) {
+        AlertDialog(
+            onDismissRequest = { showSignOutDialog = false },
+            icon = { Icon(Icons.Default.Logout, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Sign Out") },
+            text = {
+                Text("Choose whether to keep offline data on this device or clear all local records before signing out.")
+            },
+            confirmButton = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            viewModel.signOut(context, clearDeviceData = false)
+                            showSignOutDialog = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Sign Out (Keep Offline Data)")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.signOut(context, clearDeviceData = true)
+                            showSignOutDialog = false
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    ) {
+                        Text("Sign Out & Clear Device Data")
+                    }
+                    TextButton(
+                        onClick = { showSignOutDialog = false },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Cancel")
+                    }
+                }
+            },
+            dismissButton = null
         )
     }
 }

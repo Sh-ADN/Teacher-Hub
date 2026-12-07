@@ -2,8 +2,16 @@ package com.abutorab.teacher.hub
 
 import com.abutorab.teacher.hub.data.CalculationUtils
 import com.abutorab.teacher.hub.data.MarkEntity
+import com.abutorab.teacher.hub.data.StudentEntity
+import com.abutorab.teacher.hub.data.SubjectEntity
+import com.abutorab.teacher.hub.domain.SubjectResult
+import com.abutorab.teacher.hub.domain.TabulationRow
+import com.abutorab.teacher.hub.domain.assignMeritPositions
 import com.abutorab.teacher.hub.domain.calculateGrade
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ResultCalculationTest {
@@ -95,5 +103,98 @@ class ResultCalculationTest {
 
         assertEquals("F", calculateGrade(32.5, 100, passMarks = 33).letter)
         assertEquals("D", calculateGrade(33.0, 100, passMarks = 33).letter)
+    }
+
+    @Test
+    fun testDisabledMcqComponentExcludedFromTotalAndSomonnito() {
+        val fullWrittenSubject = SubjectEntity(
+            id = "101",
+            title = "Bangla 1st Paper",
+            maxMarks = 100,
+            passMarks = 33,
+            hasMcq = false,
+            maxMcq = 0,
+            hasWritten = true,
+            maxWritten = 100,
+            hasPractical = false,
+            maxPractical = 0
+        )
+
+        val result = SubjectResult(
+            subject = fullWrittenSubject,
+            mcq = 25,
+            written = 55,
+            practical = null
+        )
+
+        assertNull(result.activeMcq)
+        assertEquals(55, result.activeWritten)
+        assertEquals(55.0, result.total, 0.001)
+        assertTrue(result.isEntered)
+
+        val onlyDisabledEntered = SubjectResult(
+            subject = fullWrittenSubject,
+            mcq = 25,
+            written = null,
+            practical = null
+        )
+        assertFalse(onlyDisabledEntered.isEntered)
+        assertEquals(0.0, onlyDisabledEntered.total, 0.001)
+
+        val ardho = MarkEntity(rollNumber = 1, subjectId = "101", year = 2026, term = "ARDHOBARSHIK", mcq = 25, written = 55)
+        val barshik = MarkEntity(rollNumber = 1, subjectId = "101", year = 2026, term = "BARSHIK", mcq = 20, written = 65)
+        val somonnitoExact = CalculationUtils.getSomonnitoExactTotal(ardho, barshik, ardhoPercent = 50, subject = fullWrittenSubject)
+        assertEquals(60.0, somonnitoExact!!, 0.001)
+    }
+
+    @Test
+    fun testSchoolMeritRankingOrder() {
+        val unevaluated = TabulationRow(
+            student = StudentEntity(rollNumber = 1, name = "Unevaluated", year = 2026),
+            results = emptyMap(),
+            totalMarks = 0.0,
+            finalGpa = 0.0,
+            finalGrade = "-",
+            failedSubjectCount = 0
+        )
+        val failedHighTotal = TabulationRow(
+            student = StudentEntity(rollNumber = 2, name = "Failed High", year = 2026),
+            results = emptyMap(),
+            totalMarks = 500.0,
+            finalGpa = 0.0,
+            finalGrade = "F",
+            failedSubjectCount = 1
+        )
+        val passedLowerTotal = TabulationRow(
+            student = StudentEntity(rollNumber = 3, name = "Passed Lower", year = 2026),
+            results = emptyMap(),
+            totalMarks = 350.0,
+            finalGpa = 3.0,
+            finalGrade = "B",
+            failedSubjectCount = 0
+        )
+        val passedTieRoll5 = TabulationRow(
+            student = StudentEntity(rollNumber = 5, name = "Tie Roll 5", year = 2026),
+            results = emptyMap(),
+            totalMarks = 420.0,
+            finalGpa = 3.5,
+            finalGrade = "A-",
+            failedSubjectCount = 0
+        )
+        val passedTieRoll4HigherGpaIgnored = TabulationRow(
+            student = StudentEntity(rollNumber = 4, name = "Tie Roll 4", year = 2026),
+            results = emptyMap(),
+            totalMarks = 420.0,
+            finalGpa = 3.2,
+            finalGrade = "B",
+            failedSubjectCount = 0
+        )
+
+        val ranked = assignMeritPositions(
+            listOf(unevaluated, failedHighTotal, passedLowerTotal, passedTieRoll5, passedTieRoll4HigherGpaIgnored)
+        )
+
+        assertEquals(listOf(4, 5, 3, 2, 1), ranked.map { it.student.rollNumber })
+        assertEquals(listOf(1, 2, 3, 4, 0), ranked.map { it.meritPosition })
     }
 }

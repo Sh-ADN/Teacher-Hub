@@ -1,0 +1,134 @@
+{
+  "entities": {
+    "Student": {
+      "title": "Student",
+      "description": "A student enrolled in a given academic year.",
+      "type": "object",
+      "properties": {
+        "rollNumber": {
+          "type": "integer",
+          "description": "Student roll number."
+        },
+        "name": {
+          "type": "string",
+          "description": "Student full name."
+        },
+        "year": {
+          "type": "integer",
+          "description": "Academic year."
+        }
+      },
+      "required": ["rollNumber", "name", "year"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "A school subject configuration with max and pass marks.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Subject identifier matching document ID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Subject display title."
+        },
+        "maxMarks": {
+          "type": "integer",
+          "description": "Total maximum marks."
+        },
+        "passMarks": {
+          "type": "integer",
+          "description": "Minimum passing marks."
+        },
+        "hasMcq": {
+          "type": "boolean",
+          "description": "Whether MCQ marks apply."
+        },
+        "maxMcq": {
+          "type": "integer",
+          "description": "Maximum MCQ marks."
+        },
+        "hasWritten": {
+          "type": "boolean",
+          "description": "Whether written marks apply."
+        },
+        "maxWritten": {
+          "type": "integer",
+          "description": "Maximum written marks."
+        },
+        "hasPractical": {
+          "type": "boolean",
+          "description": "Whether practical marks apply."
+        },
+        "maxPractical": {
+          "type": "integer",
+          "description": "Maximum practical marks."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "maxMarks",
+        "passMarks",
+        "hasMcq",
+        "maxMcq",
+        "hasWritten",
+        "maxWritten",
+        "hasPractical",
+        "maxPractical"
+      ]
+    },
+    "Mark": {
+      "title": "Mark",
+      "description": "A student's subject marks for an exam term and academic year.",
+      "type": "object",
+      "properties": {
+        "rollNumber": {
+          "type": "integer",
+          "description": "Student roll number."
+        },
+        "subjectId": {
+          "type": "string",
+          "description": "Subject identifier."
+        },
+        "mcq": {
+          "type": "integer",
+          "description": "Optional MCQ mark (nullable)."
+        },
+        "written": {
+          "type": "integer",
+          "description": "Optional written mark (nullable)."
+        },
+        "practical": {
+          "type": "integer",
+          "description": "Optional practical mark (nullable)."
+        },
+        "year": {
+          "type": "integer",
+          "description": "Academic year."
+        },
+        "term": {
+          "type": "string",
+          "enum": ["ARDHOBARSHIK", "BARSHIK", "SOMONNITO"],
+          "description": "Exam term."
+        }
+      },
+      "required": ["rollNumber", "subjectId", "year", "term"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Teacher-scoped student records."
+    },
+    "/users/{userId}/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Teacher-scoped subject configurations."
+    },
+    "/users/{userId}/marks/{markId}": {
+      "schema": { "$ref": "#/entities/Mark" },
+      "description": "Teacher-scoped student exam marks."
+    }
+  }
+}

@@ -25,10 +25,10 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.abutorab.teacher.hub.data.CalculationUtils
+import com.abutorab.teacher.hub.domain.PREDEFINED_SUBJECTS
 import com.abutorab.teacher.hub.domain.TeacherViewModel
-import com.abutorab.teacher.hub.domain.calculateGrade
 import com.abutorab.teacher.hub.util.NumeralFormat
-import kotlin.math.roundToInt
 
 private val FailRed = Color(0xFFE53935)
 private val FailDarkRed = Color(0xFFB71C1C)
@@ -47,7 +47,7 @@ fun TabulationScreen(viewModel: TeacherViewModel, onNavigateToMarksheet: (Int) -
 
     val allSubjects = remember(allSubjectsRaw) {
         allSubjectsRaw.sortedBy { subj ->
-            val idx = com.abutorab.teacher.hub.domain.PREDEFINED_SUBJECTS.indexOfFirst { it.id == subj.id }
+            val idx = PREDEFINED_SUBJECTS.indexOfFirst { it.id == subj.id }
             if (idx == -1) Int.MAX_VALUE else idx
         }
     }
@@ -55,6 +55,13 @@ fun TabulationScreen(viewModel: TeacherViewModel, onNavigateToMarksheet: (Int) -
     val summaryColumns = remember { listOf("মোট" to 64.dp, "জিপিএ" to 56.dp, "গ্রেড" to 56.dp, "মেধা স্থান" to 64.dp) }
     val horizontalScrollState = rememberScrollState()
     var selectedStudentId by remember { mutableStateOf<Int?>(null) }
+
+    val ardhoMap = remember(ardhoMarks) {
+        ardhoMarks.associateBy { it.rollNumber to it.subjectId }
+    }
+    val barshikMap = remember(barshikMarks) {
+        barshikMarks.associateBy { it.rollNumber to it.subjectId }
+    }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant)) {
         Spacer(modifier = Modifier.height(12.dp))
@@ -80,7 +87,7 @@ fun TabulationScreen(viewModel: TeacherViewModel, onNavigateToMarksheet: (Int) -
                 HeaderCell("নাম", 120.dp, alignStart = true)
                 Row(modifier = Modifier.weight(1f).horizontalScroll(horizontalScrollState)) {
                     allSubjects.forEach { subj -> 
-                        val bengaliTitle = com.abutorab.teacher.hub.domain.PREDEFINED_SUBJECTS.find { it.id == subj.id }?.bengaliTitle ?: subj.title
+                        val bengaliTitle = PREDEFINED_SUBJECTS.find { it.id == subj.id }?.bengaliTitle ?: subj.title
                         val width = if (isSomonnito) {
                             120.dp
                         } else {
@@ -103,10 +110,10 @@ fun TabulationScreen(viewModel: TeacherViewModel, onNavigateToMarksheet: (Int) -
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(backgroundColor)
-                            .pointerInput(Unit) {
+                            .pointerInput(rowData.student.rollNumber) {
                                 detectTapGestures(
                                     onTap = {
-                                        selectedStudentId = if (isSelected) null else rowData.student.rollNumber
+                                        selectedStudentId = if (selectedStudentId == rowData.student.rollNumber) null else rowData.student.rollNumber
                                     },
                                     onDoubleTap = {
                                         onNavigateToMarksheet(rowData.student.rollNumber)
@@ -128,30 +135,27 @@ fun TabulationScreen(viewModel: TeacherViewModel, onNavigateToMarksheet: (Int) -
                                     else 76.dp
                                 }
 
+                                val sr = rowData.results[subj.id]
                                 if (isSomonnito) {
-                                    val ardhoMark = ardhoMarks.find { it.rollNumber == rowData.student.rollNumber && it.subjectId == subj.id }
-                                    val barshikMark = barshikMarks.find { it.rollNumber == rowData.student.rollNumber && it.subjectId == subj.id }
-                                    val hasArdho = ardhoMark != null && (ardhoMark.mcq != null || ardhoMark.written != null || ardhoMark.practical != null)
-                                    val hasBarshik = barshikMark != null && (barshikMark.mcq != null || barshikMark.written != null || barshikMark.practical != null)
-
-                                    if (!hasArdho && !hasBarshik) {
+                                    if (sr?.isEntered != true) {
                                         DataCell("-", width)
                                     } else {
+                                        val key = rowData.student.rollNumber to subj.id
+                                        val ardhoMark = ardhoMap[key]
+                                        val barshikMark = barshikMap[key]
                                         val ardhoTotal = (ardhoMark?.mcq ?: 0) + (ardhoMark?.written ?: 0) + (ardhoMark?.practical ?: 0)
                                         val barshikTotal = (barshikMark?.mcq ?: 0) + (barshikMark?.written ?: 0) + (barshikMark?.practical ?: 0)
 
-                                        val exactTotal = (ardhoTotal * ardhoPercent / 100.0) + (barshikTotal * (100 - ardhoPercent) / 100.0)
-                                        val roundedTotal = exactTotal.roundToInt()
-                                        val exactTotalStr = if (exactTotal % 1.0 == 0.0) exactTotal.toInt().toString() else exactTotal.toString()
+                                        val exactTotalStr = CalculationUtils.formatMark(sr.total)
 
                                         val prefix = if (ardhoPercent == 50) {
                                             NumeralFormat.localize("${ardhoTotal + barshikTotal}÷2=", true)
                                         } else {
-                                            NumeralFormat.localize("$ardhoTotal($ardhoPercent%)+$barshikTotal(${100-ardhoPercent}%)=", true)
+                                            NumeralFormat.localize("$ardhoTotal($ardhoPercent%)+$barshikTotal(${100 - ardhoPercent}%)=", true)
                                         }
                                         val totalPart = NumeralFormat.localize(exactTotalStr, true)
 
-                                        val isFail = (exactTotal < subj.passMarks) || (calculateGrade(roundedTotal, subj.maxMarks).point == 0.0)
+                                        val isFail = sr.grade.point == 0.0
 
                                         val cellAnnotated = buildAnnotatedString {
                                             append(prefix)
@@ -172,19 +176,26 @@ fun TabulationScreen(viewModel: TeacherViewModel, onNavigateToMarksheet: (Int) -
                                         DataCell(cellAnnotated, width)
                                     }
                                 } else {
-                                    val sr = rowData.results[subj.id]
-                                    val textParts = mutableListOf<String>()
-                                    if (subj.hasMcq) textParts.add(sr?.mcq?.toString() ?: "-")
-                                    if (subj.hasWritten) textParts.add(sr?.written?.toString() ?: "-")
-                                    if (subj.hasPractical) textParts.add(sr?.practical?.toString() ?: "-")
-                                    val text = textParts.joinToString("+") + if (textParts.size > 1) "=${sr?.total ?: "-"}" else ""
+                                    if (sr?.isEntered != true) {
+                                        DataCell("-", width)
+                                    } else {
+                                        val textParts = mutableListOf<String>()
+                                        if (subj.hasMcq) textParts.add(sr.mcq?.toString() ?: "-")
+                                        if (subj.hasWritten) textParts.add(sr.written?.toString() ?: "-")
+                                        if (subj.hasPractical) textParts.add(sr.practical?.toString() ?: "-")
+                                        val text = if (textParts.isEmpty()) {
+                                            CalculationUtils.formatMark(sr.total)
+                                        } else {
+                                            textParts.joinToString("+") + if (textParts.size > 1) "=${CalculationUtils.formatMark(sr.total)}" else ""
+                                        }
 
-                                    val isFail = sr?.isEntered == true && sr.grade.point == 0.0
-                                    val cellColor = if (isFail) FailRed else MaterialTheme.colorScheme.onSurface
-                                    DataCell(text, width, color = cellColor)
+                                        val isFail = sr.grade.point == 0.0
+                                        val cellColor = if (isFail) FailRed else MaterialTheme.colorScheme.onSurface
+                                        DataCell(text, width, color = cellColor)
+                                    }
                                 }
                             }
-                            DataCell(com.abutorab.teacher.hub.data.CalculationUtils.formatMark(rowData.totalMarks), 64.dp)
+                            DataCell(CalculationUtils.formatMark(rowData.totalMarks), 64.dp)
                             val isNoMarks = rowData.finalGrade == "-"
                             DataCell(if (isNoMarks) "-" else rowData.finalGpa.toString(), 56.dp, color = MaterialTheme.colorScheme.tertiary, localize = false)
                             DataCell(
@@ -193,7 +204,7 @@ fun TabulationScreen(viewModel: TeacherViewModel, onNavigateToMarksheet: (Int) -
                                 color = if (rowData.finalGpa == 0.0 && !isNoMarks) FailRed else MaterialTheme.colorScheme.onSurface,
                                 localize = false
                             )
-                            DataCell(rowData.meritPosition.toString(), 64.dp)
+                            DataCell(if (rowData.meritPosition <= 0) "-" else rowData.meritPosition.toString(), 64.dp)
                         }
                     }
                     HorizontalDivider()

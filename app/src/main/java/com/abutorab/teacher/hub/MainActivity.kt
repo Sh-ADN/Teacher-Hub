@@ -36,15 +36,19 @@ class MainActivity : ComponentActivity() {
                 var tempPickedYear by rememberSaveable { mutableStateOf<Int?>(null) }
                 var lastYear by rememberSaveable { mutableStateOf(2026) }
                 var lastTerm by rememberSaveable { mutableStateOf("ARDHOBARSHIK") }
-
-                LaunchedEffect(selectedYearInt, selectedTerm) {
-                    lastYear = selectedYearInt
-                    lastTerm = selectedTerm
-                }
+                var restored by remember { mutableStateOf(false) }
 
                 LaunchedEffect(Unit) {
                     if (sessionPicked) {
                         viewModel.setYearAndTerm(lastYear, lastTerm)
+                    }
+                    restored = true
+                }
+
+                LaunchedEffect(restored, selectedYearInt, selectedTerm) {
+                    if (restored && sessionPicked) {
+                        lastYear = selectedYearInt
+                        lastTerm = selectedTerm
                     }
                 }
 
@@ -58,6 +62,8 @@ class MainActivity : ComponentActivity() {
                             TermPickerScreen(
                                 selectedYear = tempPickedYear!!,
                                 onTermSelected = { term ->
+                                    lastYear = tempPickedYear!!
+                                    lastTerm = term
                                     viewModel.setYearAndTerm(tempPickedYear!!, term)
                                     sessionPicked = true
                                 },

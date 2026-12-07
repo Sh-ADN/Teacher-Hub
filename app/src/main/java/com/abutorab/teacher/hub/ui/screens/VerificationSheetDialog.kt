@@ -118,9 +118,14 @@ private fun VerificationSheetContent(
     val maxRoll = remember(students) { students.maxOfOrNull { it.rollNumber } ?: 0 }
     val allRolls = remember(maxRoll) { if (maxRoll <= 0) emptyList() else (1..maxRoll).toList() }
     
-    val enteredCount = remember(students, marksByStudent) {
+    val enteredCount = remember(students, marksByStudent, subject) {
         students.count { s ->
-            marksByStudent[s.rollNumber]?.let { it.mcq != null || it.written != null || it.practical != null } == true
+            marksByStudent[s.rollNumber]?.let { mark ->
+                val activeMcq = if (subject.hasMcq) mark.mcq else null
+                val activeWritten = if (subject.hasWritten) mark.written else null
+                val activePractical = if (subject.hasPractical) mark.practical else null
+                activeMcq != null || activeWritten != null || activePractical != null
+            } == true
         }
     }
     val zoom = remember(zoomIndex) { ledgerZoomFor(ZOOM_LEVELS[zoomIndex]) }
@@ -171,7 +176,7 @@ private fun VerificationSheetContent(
                     .horizontalScroll(rememberScrollState())
                     .verticalScroll(rememberScrollState())
             ) {
-                LedgerGrid(allRolls, studentByRoll, marksByStudent, useBengali, showTotal, zoom)
+                LedgerGrid(allRolls, subject, studentByRoll, marksByStudent, useBengali, showTotal, zoom)
             }
         }
     }
@@ -272,6 +277,7 @@ private fun SheetHeader(year: Int, term: String, subject: SubjectEntity, useBeng
 @Composable
 private fun LedgerGrid(
     rolls: List<Int>,
+    subject: SubjectEntity,
     studentByRoll: Map<Int, StudentEntity>,
     marksByStudent: Map<Int, MarkEntity>,
     useBengali: Boolean,
@@ -287,7 +293,7 @@ private fun LedgerGrid(
     val columns = rolls.chunked(ROWS_PER_COLUMN)
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(16.dp)) {
         columns.forEach { columnRolls ->
-            LedgerColumn(columnRolls, studentByRoll, marksByStudent, useBengali, showTotal, zoom)
+            LedgerColumn(columnRolls, subject, studentByRoll, marksByStudent, useBengali, showTotal, zoom)
         }
     }
 }
@@ -295,6 +301,7 @@ private fun LedgerGrid(
 @Composable
 private fun LedgerColumn(
     rolls: List<Int>,
+    subject: SubjectEntity,
     studentByRoll: Map<Int, StudentEntity>,
     marksByStudent: Map<Int, MarkEntity>,
     useBengali: Boolean,
@@ -316,8 +323,11 @@ private fun LedgerColumn(
         rolls.forEachIndexed { idx, roll ->
             val student = studentByRoll[roll]
             val mark = student?.let { marksByStudent[it.rollNumber] }
-            val total = (mark?.mcq ?: 0) + (mark?.written ?: 0) + (mark?.practical ?: 0)
-            val rawBreakdown = formatBreakdown(mark?.mcq, mark?.written, mark?.practical, total)
+            val activeMcq = if (subject.hasMcq) mark?.mcq else null
+            val activeWritten = if (subject.hasWritten) mark?.written else null
+            val activePractical = if (subject.hasPractical) mark?.practical else null
+            val total = (activeMcq ?: 0) + (activeWritten ?: 0) + (activePractical ?: 0)
+            val rawBreakdown = formatBreakdown(activeMcq, activeWritten, activePractical, total)
             
             var breakdown = if (rawBreakdown == "-") "" else rawBreakdown
             if (!showTotal && breakdown.contains("=")) {

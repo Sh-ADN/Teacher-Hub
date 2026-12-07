@@ -12,9 +12,12 @@ data class SubjectResult(
     val exactTotal: Double? = null
 ) {
     val subjectId: String get() = subject.id
-    val total: Double get() = exactTotal ?: ((mcq ?: 0) + (written ?: 0) + (practical ?: 0)).toDouble()
+    val activeMcq: Int? get() = if (subject.hasMcq) mcq else null
+    val activeWritten: Int? get() = if (subject.hasWritten) written else null
+    val activePractical: Int? get() = if (subject.hasPractical) practical else null
+    val total: Double get() = exactTotal ?: ((activeMcq ?: 0) + (activeWritten ?: 0) + (activePractical ?: 0)).toDouble()
     val grade: Grade get() = calculateGrade(total, subject.maxMarks, subject.passMarks)
-    val isEntered: Boolean get() = mcq != null || written != null || practical != null || exactTotal != null
+    val isEntered: Boolean get() = exactTotal != null || activeMcq != null || activeWritten != null || activePractical != null
 }
 
 data class StudentWithMark(
@@ -57,9 +60,9 @@ data class TabulationRow(
                 MarkEntity(
                     rollNumber = student.rollNumber,
                     subjectId = res.subject.id,
-                    mcq = res.mcq,
-                    written = res.written ?: res.exactTotal?.toInt(),
-                    practical = res.practical
+                    mcq = res.activeMcq,
+                    written = res.activeWritten ?: res.exactTotal?.toInt(),
+                    practical = res.activePractical
                 )
             } else {
                 null

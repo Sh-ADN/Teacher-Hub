@@ -17,14 +17,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.abutorab.teacher.hub.data.CalculationUtils
+import com.abutorab.teacher.hub.domain.PREDEFINED_SUBJECTS
 import com.abutorab.teacher.hub.domain.TeacherViewModel
 import com.abutorab.teacher.hub.domain.TabulationRow
 import com.abutorab.teacher.hub.util.NumeralFormat
-import kotlin.math.max
 
 data class SubjectStatInfo(
     val id: String, val title: String, val avgPercent: Double, val avgScore: Double,
-    val highest: Int, val lowest: Int, val passed: Int, val failed: Int
+    val highest: Double, val lowest: Double, val passed: Int, val failed: Int
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -34,42 +35,62 @@ fun DashboardScreen(viewModel: TeacherViewModel, onNavigateToMeritList: () -> Un
     val allSubjectsRaw by viewModel.allSubjects.collectAsStateWithLifecycle()
 
     val totalStudents = tabulationData.size
-    val evaluatedStudents = tabulationData.filter { it.finalGrade != "-" }
-    val totalPassed = evaluatedStudents.count { it.failedSubjectCount == 0 }
-    val totalFailed = evaluatedStudents.count { it.failedSubjectCount > 0 }
+    val evaluatedStudents = remember(tabulationData) {
+        tabulationData.filter { it.finalGrade != "-" }
+    }
+    val totalPassed = remember(evaluatedStudents) { evaluatedStudents.count { it.failedSubjectCount == 0 } }
+    val totalFailed = remember(evaluatedStudents) { evaluatedStudents.count { it.failedSubjectCount > 0 } }
     val passPercentage = if (evaluatedStudents.isNotEmpty()) (totalPassed.toFloat() / evaluatedStudents.size) * 100 else 0f
 
-    val averageTotal = if (evaluatedStudents.isNotEmpty()) evaluatedStudents.map { it.totalMarks }.average() else 0.0
-    val sortedTotals = evaluatedStudents.map { it.totalMarks }.sorted()
-    val medianTotal = if (sortedTotals.isNotEmpty()) {
-        if (sortedTotals.size % 2 == 0) {
-            (sortedTotals[sortedTotals.size / 2 - 1] + sortedTotals[sortedTotals.size / 2]) / 2.0
-        } else {
-            sortedTotals[sortedTotals.size / 2].toDouble()
-        }
-    } else 0.0
-    val highestMark = if (evaluatedStudents.isNotEmpty()) evaluatedStudents.maxOf { it.totalMarks } else 0.0
-    val classAvgGpa = if (evaluatedStudents.isNotEmpty()) evaluatedStudents.map { it.finalGpa }.average() else 0.0
+    val averageTotal = remember(evaluatedStudents) {
+        if (evaluatedStudents.isNotEmpty()) evaluatedStudents.map { it.totalMarks }.average() else 0.0
+    }
+    val medianTotal = remember(evaluatedStudents) {
+        val sortedTotals = evaluatedStudents.map { it.totalMarks }.sorted()
+        if (sortedTotals.isNotEmpty()) {
+            if (sortedTotals.size % 2 == 0) {
+                (sortedTotals[sortedTotals.size / 2 - 1] + sortedTotals[sortedTotals.size / 2]) / 2.0
+            } else {
+                sortedTotals[sortedTotals.size / 2].toDouble()
+            }
+        } else 0.0
+    }
+    val highestMark = remember(evaluatedStudents) {
+        if (evaluatedStudents.isNotEmpty()) evaluatedStudents.maxOf { it.totalMarks } else 0.0
+    }
+    val classAvgGpa = remember(evaluatedStudents) {
+        if (evaluatedStudents.isNotEmpty()) evaluatedStudents.map { it.finalGpa }.average() else 0.0
+    }
 
-    val grades = listOf("A+", "A", "A-", "B", "C", "D", "F")
-    val gradeCounts = evaluatedStudents.groupingBy { it.finalGrade }.eachCount()
-    val gradeDistribution = grades.associateWith { gradeCounts[it] ?: 0 }
+    val gradeDistribution = remember(tabulationData, allSubjectsRaw) {
+        val grades = listOf("A+", "A", "A-", "B", "C", "D", "F")
+        val gradeCounts = evaluatedStudents.groupingBy { it.finalGrade }.eachCount()
+        grades.associateWith { gradeCounts[it] ?: 0 }
+    }
 
-    val marksByRoll = evaluatedStudents.sortedBy { it.student.rollNumber }.map { Pair(it.student.rollNumber, it.totalMarks.toInt()) }.take(50) // limit for UI
+    val marksByRoll = remember(evaluatedStudents) {
+        evaluatedStudents.sortedBy { it.student.rollNumber }.map { Pair(it.student.rollNumber, it.totalMarks.toInt()) }.take(50)
+    }
 
-    val top10 = evaluatedStudents.sortedBy { it.meritPosition }.take(10)
-    val bottom10 = evaluatedStudents.sortedByDescending { it.meritPosition }.take(10).reversed()
+    val top10 = remember(tabulationData, allSubjectsRaw) {
+        evaluatedStudents.sortedBy { it.meritPosition }.take(10)
+    }
+    val bottom10 = remember(tabulationData, allSubjectsRaw) {
+        evaluatedStudents.sortedByDescending { it.meritPosition }.take(10).reversed()
+    }
 
-    val subjectStats = allSubjectsRaw.map { subject ->
-        val subjectResults = evaluatedStudents.mapNotNull { it.results[subject.id] }.filter { (it.mcq != null || it.written != null || it.practical != null) }
-        val avgScore = if (subjectResults.isNotEmpty()) subjectResults.map { it.total }.average() else 0.0
-        val avgPercent = if (subject.maxMarks > 0) (avgScore / subject.maxMarks) * 100 else 0.0
-        val highest = if (subjectResults.isNotEmpty()) subjectResults.maxOf { it.total }.toInt() else 0
-        val lowest = if (subjectResults.isNotEmpty()) subjectResults.minOf { it.total }.toInt() else 0
-        val passed = subjectResults.count { it.grade.point > 0.0 }
-        val failed = subjectResults.count { it.grade.point == 0.0 }
-        SubjectStatInfo(subject.id, subject.title, avgPercent, avgScore, highest, lowest, passed, failed)
-    }.filter { it.passed > 0 || it.failed > 0 }.sortedByDescending { it.avgPercent }
+    val subjectStats = remember(tabulationData, allSubjectsRaw) {
+        allSubjectsRaw.map { subject ->
+            val subjectResults = evaluatedStudents.mapNotNull { it.results[subject.id] }.filter { it.isEntered }
+            val avgScore = if (subjectResults.isNotEmpty()) subjectResults.map { it.total }.average() else 0.0
+            val avgPercent = if (subject.maxMarks > 0) (avgScore / subject.maxMarks) * 100 else 0.0
+            val highest = if (subjectResults.isNotEmpty()) subjectResults.maxOf { it.total } else 0.0
+            val lowest = if (subjectResults.isNotEmpty()) subjectResults.minOf { it.total } else 0.0
+            val passed = subjectResults.count { it.grade.point > 0.0 }
+            val failed = subjectResults.count { it.grade.point == 0.0 }
+            SubjectStatInfo(subject.id, subject.title, avgPercent, avgScore, highest, lowest, passed, failed)
+        }.filter { it.passed > 0 || it.failed > 0 }.sortedByDescending { it.avgPercent }
+    }
 
     val hardestSubject = subjectStats.lastOrNull()
 
@@ -106,7 +127,7 @@ fun DashboardScreen(viewModel: TeacherViewModel, onNavigateToMeritList: () -> Un
                         StatCard("Median Total", "%.1f".format(medianTotal), Modifier.weight(1f))
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                        StatCard("Highest Mark", com.abutorab.teacher.hub.data.CalculationUtils.formatMark(highestMark), Modifier.weight(1f))
+                        StatCard("Highest Mark", CalculationUtils.formatMark(highestMark), Modifier.weight(1f))
                         StatCard("Class Avg GPA", "%.2f".format(classAvgGpa), Modifier.weight(1f))
                     }
                 }
@@ -288,8 +309,8 @@ private fun SubjectStatsTable(subjects: List<SubjectStatInfo>) {
                 Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(bengaliSubjectLabel(s.id, s.title), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                     Text("%.1f".format(s.avgScore), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.width(56.dp))
-                    Text(s.highest.toString(), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.width(44.dp))
-                    Text(s.lowest.toString(), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.width(44.dp))
+                    Text(CalculationUtils.formatMark(s.highest), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.width(44.dp))
+                    Text(CalculationUtils.formatMark(s.lowest), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, modifier = Modifier.width(44.dp))
                     Text(s.passed.toString(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary, textAlign = TextAlign.Center, modifier = Modifier.width(40.dp))
                     Text(s.failed.toString(), style = MaterialTheme.typography.bodySmall, color = if (s.failed > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, modifier = Modifier.width(40.dp))
                 }
@@ -318,7 +339,7 @@ private fun LeaderboardPreview(title: String, students: List<TabulationRow>, sho
                         Text(s.meritPosition.toString(), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, modifier = Modifier.width(40.dp))
                         Text(s.student.rollNumber.toString(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, modifier = Modifier.width(44.dp))
                         Text(s.student.name, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                        Text(com.abutorab.teacher.hub.data.CalculationUtils.formatMark(s.totalMarks), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, modifier = Modifier.width(52.dp))
+                        Text(CalculationUtils.formatMark(s.totalMarks), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, modifier = Modifier.width(52.dp))
                         if (showFailedInstead) {
                             Text(s.failedSubjectCount.toString(), style = MaterialTheme.typography.bodySmall, color = if (s.failedSubjectCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, modifier = Modifier.width(48.dp))
                         } else {
@@ -333,7 +354,7 @@ private fun LeaderboardPreview(title: String, students: List<TabulationRow>, sho
 }
 
 fun bengaliSubjectLabel(id: String, title: String): String {
-    val predefined = com.abutorab.teacher.hub.domain.PREDEFINED_SUBJECTS.find { it.id == id }
+    val predefined = PREDEFINED_SUBJECTS.find { it.id == id }
     if (predefined != null) return predefined.bengaliTitle
     return title
 }

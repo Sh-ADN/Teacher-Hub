@@ -45,7 +45,7 @@ class SyncManager(private val repository: AppRepository) {
         return repository.getStudentCountGlobal() > 0
     }
 
-    suspend fun pushAllToCloud(uid: String): Result<Unit> {
+    suspend fun pushAllToCloud(uid: String, deleteMissingFromCloud: Boolean = false): Result<Unit> {
         return try {
             val userDocRef = firestore.collection("users").document(uid)
 
@@ -53,43 +53,46 @@ class SyncManager(private val repository: AppRepository) {
             val subjects = repository.allSubjects.first()
             val marks = repository.allMarksGlobal.first()
 
-            val localStudentIds = students.map { "${it.year}_${it.rollNumber}" }.toSet()
-            val localSubjectIds = subjects.map { it.id }.toSet()
-            val localMarkIds = marks.map { "${it.year}_${it.term}_${it.rollNumber}_${it.subjectId}" }.toSet()
-
-            val cloudStudentsSnap = userDocRef.collection("students").get().await()
-            val cloudSubjectsSnap = userDocRef.collection("subjects").get().await()
-            val cloudMarksSnap = userDocRef.collection("marks").get().await()
-
             val actions = mutableListOf<SyncAction>()
 
             students.forEach { student ->
                 val ref = userDocRef.collection("students").document("${student.year}_${student.rollNumber}")
                 actions.add(SyncAction.SetAction(ref, student))
             }
-            cloudStudentsSnap.documents.forEach { doc ->
-                if (doc.id !in localStudentIds) {
-                    actions.add(SyncAction.DeleteAction(doc.reference))
-                }
-            }
 
             subjects.forEach { subject ->
                 val ref = userDocRef.collection("subjects").document(subject.id)
                 actions.add(SyncAction.SetAction(ref, subject))
-            }
-            cloudSubjectsSnap.documents.forEach { doc ->
-                if (doc.id !in localSubjectIds) {
-                    actions.add(SyncAction.DeleteAction(doc.reference))
-                }
             }
 
             marks.forEach { mark ->
                 val ref = userDocRef.collection("marks").document("${mark.year}_${mark.term}_${mark.rollNumber}_${mark.subjectId}")
                 actions.add(SyncAction.SetAction(ref, mark))
             }
-            cloudMarksSnap.documents.forEach { doc ->
-                if (doc.id !in localMarkIds) {
-                    actions.add(SyncAction.DeleteAction(doc.reference))
+
+            if (deleteMissingFromCloud) {
+                val localStudentIds = students.map { "${it.year}_${it.rollNumber}" }.toSet()
+                val localSubjectIds = subjects.map { it.id }.toSet()
+                val localMarkIds = marks.map { "${it.year}_${it.term}_${it.rollNumber}_${it.subjectId}" }.toSet()
+
+                val cloudStudentsSnap = userDocRef.collection("students").get().await()
+                val cloudSubjectsSnap = userDocRef.collection("subjects").get().await()
+                val cloudMarksSnap = userDocRef.collection("marks").get().await()
+
+                cloudStudentsSnap.documents.forEach { doc ->
+                    if (doc.id !in localStudentIds) {
+                        actions.add(SyncAction.DeleteAction(doc.reference))
+                    }
+                }
+                cloudSubjectsSnap.documents.forEach { doc ->
+                    if (doc.id !in localSubjectIds) {
+                        actions.add(SyncAction.DeleteAction(doc.reference))
+                    }
+                }
+                cloudMarksSnap.documents.forEach { doc ->
+                    if (doc.id !in localMarkIds) {
+                        actions.add(SyncAction.DeleteAction(doc.reference))
+                    }
                 }
             }
 
@@ -104,6 +107,42 @@ class SyncManager(private val repository: AppRepository) {
                 batch.commit().await()
             }
 
+            Result.success(Unit)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            Result.failure(e)
+        }
+    }
+
+    suspend fun pushSubjectsOnly(uid: String, subjects: List<SubjectEntity>): Result<Unit> {
+        return try {
+            val userDocRef = firestore.collection("users").document(uid)
+            for (chunk in subjects.chunked(400)) {
+                val batch = firestore.batch()
+                for (subject in chunk) {
+                    val ref = userDocRef.collection("subjects").document(subject.id)
+                    batch.set(ref, subject)
+                }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            Result.failure(e)
+        }
+    }
+
+    suspend fun pushStudentsOnly(uid: String, students: List<StudentEntity>): Result<Unit> {
+        return try {
+            val userDocRef = firestore.collection("users").document(uid)
+            for (chunk in students.chunked(400)) {
+                val batch = firestore.batch()
+                for (student in chunk) {
+                    val ref = userDocRef.collection("students").document("${student.year}_${student.rollNumber}")
+                    batch.set(ref, student)
+                }
+                batch.commit().await()
+            }
             Result.success(Unit)
         } catch (e: Exception) {
             e.printStackTrace()

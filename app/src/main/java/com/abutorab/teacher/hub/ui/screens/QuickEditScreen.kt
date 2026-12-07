@@ -213,8 +213,16 @@ fun QuickEditScreen(viewModel: TeacherViewModel) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val marksEnteredCount = remember(allMarks, currentSubject) {
+                    allMarks.count { m ->
+                        m.subjectId == currentSubject.id &&
+                            ((currentSubject.hasMcq && m.mcq != null) ||
+                                (currentSubject.hasWritten && m.written != null) ||
+                                (currentSubject.hasPractical && m.practical != null))
+                    }
+                }
                 Text(
-                    text = "${data.size} Students • ${allMarks.count { it.subjectId == currentSubject.id }} Marks Entered",
+                    text = "${data.size} Students • $marksEnteredCount Marks Entered",
                     style = MaterialTheme.typography.bodySmall,
                     color = animatedOnSurfaceVariant
                 )
@@ -265,8 +273,8 @@ fun StudentMarkRow(
     subject: SubjectEntity,
     onMarkChanged: (String, Int?, Int?, Int?) -> Unit
 ) {
-    var flashTrigger by remember { mutableStateOf(0) }
-    var isInitialLoad by remember { mutableStateOf(true) }
+    var flashTrigger by remember(subject.id, item.student.rollNumber) { mutableStateOf(0) }
+    var isInitialLoad by remember(subject.id, item.student.rollNumber) { mutableStateOf(true) }
 
     LaunchedEffect(item.mark) {
         if (!isInitialLoad) {
@@ -277,7 +285,7 @@ fun StudentMarkRow(
 
     val defaultColor = MaterialTheme.colorScheme.surface
     val highlightColor = MaterialTheme.colorScheme.primaryContainer
-    var isHighlight by remember { mutableStateOf(false) }
+    var isHighlight by remember(subject.id, item.student.rollNumber) { mutableStateOf(false) }
 
     LaunchedEffect(flashTrigger) {
         if (flashTrigger > 0) {
@@ -300,12 +308,33 @@ fun StudentMarkRow(
     val animatedPrimary by animateColorAsState(targetValue = MaterialTheme.colorScheme.primary, animationSpec = tween(300))
 
     val cardRequester = remember { BringIntoViewRequester() }
+    val currentSubjectId by rememberUpdatedState(subject.id)
 
-    var mcqText by remember(subject.id, item.student.rollNumber, item.mark?.mcq) { mutableStateOf(item.mark?.mcq?.toString() ?: "") }
-    var writtenText by remember(subject.id, item.student.rollNumber, item.mark?.written) { mutableStateOf(item.mark?.written?.toString() ?: "") }
-    var practicalText by remember(subject.id, item.student.rollNumber, item.mark?.practical) { mutableStateOf(item.mark?.practical?.toString() ?: "") }
+    val initialMark = item.mark?.takeIf { it.subjectId.isEmpty() || it.subjectId == subject.id }
+    var mcqText by remember(subject.id, item.student.rollNumber) { mutableStateOf(initialMark?.mcq?.toString() ?: "") }
+    var writtenText by remember(subject.id, item.student.rollNumber) { mutableStateOf(initialMark?.written?.toString() ?: "") }
+    var practicalText by remember(subject.id, item.student.rollNumber) { mutableStateOf(initialMark?.practical?.toString() ?: "") }
 
     var hasUserEdited by remember(subject.id, item.student.rollNumber) { mutableStateOf(false) }
+    var isMcqFocused by remember(subject.id, item.student.rollNumber) { mutableStateOf(false) }
+    var isWrittenFocused by remember(subject.id, item.student.rollNumber) { mutableStateOf(false) }
+    var isPracticalFocused by remember(subject.id, item.student.rollNumber) { mutableStateOf(false) }
+    var isAnyFieldFocused by remember(subject.id, item.student.rollNumber) { mutableStateOf(false) }
+
+    LaunchedEffect(isAnyFieldFocused) {
+        if (isAnyFieldFocused) {
+            cardRequester.bringIntoView()
+        }
+    }
+
+    LaunchedEffect(item.mark) {
+        if (!hasUserEdited && !isAnyFieldFocused) {
+            val syncedMark = item.mark?.takeIf { it.subjectId.isEmpty() || it.subjectId == currentSubjectId }
+            mcqText = syncedMark?.mcq?.toString() ?: ""
+            writtenText = syncedMark?.written?.toString() ?: ""
+            practicalText = syncedMark?.practical?.toString() ?: ""
+        }
+    }
 
     fun normalizeDigits(input: String): String {
         val bengali = charArrayOf('০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯')
@@ -345,7 +374,7 @@ fun StudentMarkRow(
     val latestFlush by rememberUpdatedState(flushMarks)
 
     LaunchedEffect(mcqText, writtenText, practicalText) {
-        if (!isInitialLoad && hasUserEdited) {
+        if (hasUserEdited) {
             delay(500)
             latestFlush()
         }
@@ -394,7 +423,7 @@ fun StudentMarkRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (subject.hasMcq) {
-                    var wasFocused by remember { mutableStateOf(false) }
+                    var wasFocused by remember(subject.id, item.student.rollNumber) { mutableStateOf(false) }
                     OutlinedTextField(
                         value = mcqText,
                         onValueChange = { newVal ->
@@ -411,6 +440,8 @@ fun StudentMarkRow(
                             .weight(1f)
                             .onFocusEvent { focusState ->
                                 val isFocused = focusState.isFocused
+                                isMcqFocused = isFocused
+                                isAnyFieldFocused = isMcqFocused || isWrittenFocused || isPracticalFocused
                                 if (wasFocused && !isFocused) {
                                     latestFlush()
                                 }
@@ -430,7 +461,7 @@ fun StudentMarkRow(
                 }
 
                 if (subject.hasWritten) {
-                    var wasFocused by remember { mutableStateOf(false) }
+                    var wasFocused by remember(subject.id, item.student.rollNumber) { mutableStateOf(false) }
                     OutlinedTextField(
                         value = writtenText,
                         onValueChange = { newVal ->
@@ -447,6 +478,8 @@ fun StudentMarkRow(
                             .weight(1f)
                             .onFocusEvent { focusState ->
                                 val isFocused = focusState.isFocused
+                                isWrittenFocused = isFocused
+                                isAnyFieldFocused = isMcqFocused || isWrittenFocused || isPracticalFocused
                                 if (wasFocused && !isFocused) {
                                     latestFlush()
                                 }
@@ -466,7 +499,7 @@ fun StudentMarkRow(
                 }
 
                 if (subject.hasPractical) {
-                    var wasFocused by remember { mutableStateOf(false) }
+                    var wasFocused by remember(subject.id, item.student.rollNumber) { mutableStateOf(false) }
                     OutlinedTextField(
                         value = practicalText,
                         onValueChange = { newVal ->
@@ -483,6 +516,8 @@ fun StudentMarkRow(
                             .weight(1f)
                             .onFocusEvent { focusState ->
                                 val isFocused = focusState.isFocused
+                                isPracticalFocused = isFocused
+                                isAnyFieldFocused = isMcqFocused || isWrittenFocused || isPracticalFocused
                                 if (wasFocused && !isFocused) {
                                     latestFlush()
                                 }

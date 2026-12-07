@@ -95,16 +95,31 @@ class TeacherViewModel(
             result.onSuccess { user ->
                 val email = user.email ?: ""
                 val name = user.displayName ?: "Senior Teacher"
+                val uid = user.uid
+
+                val lastUid = userPrefs.getString("last_signed_in_uid", null)
+                val isDifferentAccount = lastUid != null && lastUid != uid
+
+                if (isDifferentAccount) {
+                    repository.clearAllDataGlobal()
+                    repository.ensurePredefinedSubjectsExist()
+                    _geminiApiKey.value = ""
+                    userPrefs.edit()
+                        .remove("gemini_api_key")
+                        .remove("last_synced_at")
+                        .apply()
+                }
+
                 userPrefs.edit()
                     .putBoolean("is_logged_in", true)
                     .putString("user_email", email)
                     .putString("teacher_name", name)
+                    .putString("last_signed_in_uid", uid)
                     .apply()
                 _isLoggedIn.value = true
                 _userEmail.value = email
                 _teacherName.value = name
 
-                val uid = user.uid
                 val cloudRes = syncManager.hasCloudData(uid)
                 cloudRes.fold(
                     onSuccess = { hasCloud ->
@@ -187,7 +202,7 @@ class TeacherViewModel(
                 updateSyncStatus(SyncStatus.Syncing)
                 val uid = user.uid
                 val res = if (keepLocal) {
-                    syncManager.pushAllToCloud(uid)
+                    syncManager.pushAllToCloud(uid, deleteMissingFromCloud = true)
                 } else {
                     syncManager.pullAllFromCloud(uid)
                 }
@@ -206,15 +221,38 @@ class TeacherViewModel(
         _showSyncConflictDialog.value = false
     }
 
-    fun signOut(context: Context? = null) {
-        if (context != null) {
-            viewModelScope.launch {
+    fun signOut(context: Context? = null, clearDeviceData: Boolean = false) {
+        viewModelScope.launch {
+            val currentUid = authManager.getCurrentUser()?.uid ?: userPrefs.getString("last_signed_in_uid", null)
+            if (context != null) {
                 authManager.signOut(context)
             }
+            if (clearDeviceData) {
+                repository.clearAllDataGlobal()
+                repository.ensurePredefinedSubjectsExist()
+                _geminiApiKey.value = ""
+                _teacherName.value = "Abu Torab High School Teacher"
+                _schoolName.value = "Abu Torab High School"
+                _userEmail.value = "teacher@abutorab.edu.bd"
+                userPrefs.edit()
+                    .putBoolean("is_logged_in", false)
+                    .remove("last_synced_at")
+                    .remove("last_signed_in_uid")
+                    .remove("gemini_api_key")
+                    .putString("teacher_name", "Abu Torab High School Teacher")
+                    .putString("school_name", "Abu Torab High School")
+                    .putString("user_email", "teacher@abutorab.edu.bd")
+                    .apply()
+            } else {
+                val editor = userPrefs.edit().putBoolean("is_logged_in", false)
+                if (currentUid != null) {
+                    editor.putString("last_signed_in_uid", currentUid)
+                }
+                editor.apply()
+            }
+            _isLoggedIn.value = false
+            updateSyncStatus(SyncStatus.Idle)
         }
-        userPrefs.edit().putBoolean("is_logged_in", false).apply()
-        _isLoggedIn.value = false
-        updateSyncStatus(SyncStatus.Idle)
     }
 
     fun updateTeacherProfile(name: String, school: String) {
@@ -293,7 +331,8 @@ class TeacherViewModel(
                             subjectId = subj.id,
                             ardhoPercent = ardhoPct,
                             ardhoMarks = ardhoList,
-                            barshikMarks = barshikList
+                            barshikMarks = barshikList,
+                            subject = subj
                         )
                         if (computed != null) {
                             combinedMarks.add(computed)
@@ -317,6 +356,17 @@ class TeacherViewModel(
             val currentUser = authManager.getCurrentUser()
             if (currentUser != null) {
                 val uid = currentUser.uid
+                val lastUid = userPrefs.getString("last_signed_in_uid", null)
+                if (lastUid != null && lastUid != uid) {
+                    repository.clearAllDataGlobal()
+                    repository.ensurePredefinedSubjectsExist()
+                    _geminiApiKey.value = ""
+                    userPrefs.edit()
+                        .remove("gemini_api_key")
+                        .remove("last_synced_at")
+                        .apply()
+                }
+                userPrefs.edit().putString("last_signed_in_uid", uid).apply()
                 updateSyncStatus(SyncStatus.Syncing)
                 val cloudRes = syncManager.hasCloudData(uid)
                 cloudRes.fold(
@@ -408,7 +458,7 @@ class TeacherViewModel(
                 repository.insertStudents(studentsToImport)
                 authManager.getCurrentUser()?.uid?.let { uid ->
                     updateSyncStatus(SyncStatus.Syncing)
-                    syncManager.pushAllToCloud(uid).fold(
+                    syncManager.pushStudentsOnly(uid, studentsToImport).fold(
                         onSuccess = { updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis())) },
                         onFailure = { e -> updateSyncStatus(SyncStatus.Error(e.message ?: "CSV import sync failed")) }
                     )
@@ -538,9 +588,10 @@ class TeacherViewModel(
     fun resetAllSubjectsToDefault() {
         viewModelScope.launch {
             repository.ensurePredefinedSubjectsExist()
+            val subjects = repository.allSubjects.first()
             authManager.getCurrentUser()?.uid?.let { uid ->
                 updateSyncStatus(SyncStatus.Syncing)
-                syncManager.pushAllToCloud(uid).fold(
+                syncManager.pushSubjectsOnly(uid, subjects).fold(
                     onSuccess = { updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis())) },
                     onFailure = { e -> updateSyncStatus(SyncStatus.Error(e.message ?: "Reset subjects sync failed")) }
                 )
@@ -551,11 +602,25 @@ class TeacherViewModel(
     fun loadPredefinedSubjects() {
         viewModelScope.launch {
             repository.ensurePredefinedSubjectsExist()
+            val subjects = repository.allSubjects.first()
             authManager.getCurrentUser()?.uid?.let { uid ->
                 updateSyncStatus(SyncStatus.Syncing)
-                syncManager.pushAllToCloud(uid).fold(
+                syncManager.pushSubjectsOnly(uid, subjects).fold(
                     onSuccess = { updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis())) },
                     onFailure = { e -> updateSyncStatus(SyncStatus.Error(e.message ?: "Load predefined subjects sync failed")) }
+                )
+            }
+        }
+    }
+
+    fun setAllSubjectsFullWritten() {
+        viewModelScope.launch {
+            val updatedSubjects = repository.setAllSubjectsFullWritten()
+            authManager.getCurrentUser()?.uid?.let { uid ->
+                updateSyncStatus(SyncStatus.Syncing)
+                syncManager.pushSubjectsOnly(uid, updatedSubjects).fold(
+                    onSuccess = { updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis())) },
+                    onFailure = { e -> updateSyncStatus(SyncStatus.Error(e.message ?: "Set all full written sync failed")) }
                 )
             }
         }
@@ -619,9 +684,16 @@ class TeacherViewModel(
     }
 
     // --- TABULATION STATE ---
-    val tabulationData = combine(allStudents, allMarks, allSubjects, ardhoMarks, barshikMarks) { students, marks, subjects, ardhoList, barshikList ->
-        val term = _selectedTerm.value
-        val ardhoPct = _ardhoPercent.value
+    val tabulationData = combine(
+        combine(allStudents, allMarks, allSubjects, ::Triple),
+        combine(
+            combine(ardhoMarks, barshikMarks, ::Pair),
+            combine(_selectedTerm, _ardhoPercent, ::Pair),
+            ::Pair
+        )
+    ) { (students, marks, subjects), (termLists, termConfig) ->
+        val (ardhoList, barshikList) = termLists
+        val (term, ardhoPct) = termConfig
         val ardhoMap = ardhoList.associateBy { Pair(it.rollNumber, it.subjectId) }
         val barshikMap = barshikList.associateBy { Pair(it.rollNumber, it.subjectId) }
         val termMarksMap = marks.associateBy { Pair(it.rollNumber, it.subjectId) }
@@ -635,7 +707,7 @@ class TeacherViewModel(
                 val sr = if (isSomonnito) {
                     val ardho = ardhoMap[key]
                     val barshik = barshikMap[key]
-                    val exact = CalculationUtils.getSomonnitoExactTotal(ardho, barshik, ardhoPct)
+                    val exact = CalculationUtils.getSomonnitoExactTotal(ardho, barshik, ardhoPct, subj)
                     if (exact != null) {
                         SubjectResult(subj, null, null, null, exactTotal = exact)
                     } else {
@@ -762,15 +834,7 @@ class TeacherViewModel(
         }
 
         // Calculate merit position
-        val sortedTabulation = tabulationRows.sortedWith(
-            compareBy<TabulationRow> { if (it.finalGrade == "-") 1 else 0 } // Move unevaluated to the bottom
-                .thenBy { it.failedSubjectCount }
-                .thenByDescending { it.totalMarks }
-        )
-
-        sortedTabulation.mapIndexed { index, row ->
-            row.copy(meritPosition = index + 1)
-        }.sortedBy { it.student.rollNumber } // Return sorted by roll number for the grid
+        assignMeritPositions(tabulationRows).sortedBy { it.student.rollNumber } // Return sorted by roll number for the grid
     }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     // --- MARKSHEET STATE ---
@@ -784,5 +848,18 @@ class TeacherViewModel(
 
     fun onMarksheetSearchChanged(query: String) {
         _marksheetSearchQuery.value = query
+    }
+}
+
+internal fun assignMeritPositions(tabulationRows: List<TabulationRow>): List<TabulationRow> {
+    val sortedTabulation = tabulationRows.sortedWith(
+        compareBy<TabulationRow> { if (it.finalGrade == "-") 1 else 0 }
+            .thenBy { it.failedSubjectCount }
+            .thenByDescending { it.totalMarks }
+            .thenBy { it.student.rollNumber }
+    )
+
+    return sortedTabulation.mapIndexed { index, row ->
+        row.copy(meritPosition = if (row.finalGrade == "-") 0 else index + 1)
     }
 }

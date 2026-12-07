@@ -36,44 +36,24 @@ class AppRepository(
 
         com.abutorab.teacher.hub.domain.PREDEFINED_SUBJECTS.forEach { predefined ->
             if (predefined.id !in existingIds) {
-                val maxMcq: Int
-                val maxWritten: Int
-                val maxPractical: Int
-                val passMarks: Int
-
-                when {
-                    predefined.id == "107" || predefined.id == "108" || predefined.title.contains("English", true) -> {
-                        maxMcq = 0; maxWritten = 100; maxPractical = 0; passMarks = 33
-                    }
-                    predefined.id == "154" || predefined.title.contains("Information", true) || predefined.title.contains("ICT", true) -> {
-                        maxMcq = 25; maxWritten = 0; maxPractical = 25; passMarks = 17
-                    }
-                    predefined.title.contains("Science", true) ||
-                    predefined.title.contains("Physics", true) ||
-                    predefined.title.contains("Chemistry", true) ||
-                    predefined.title.contains("Biology", true) ||
-                    predefined.title.contains("Higher Math", true) ||
-                    predefined.title.contains("Agriculture", true) -> {
-                        maxMcq = 25; maxWritten = 50; maxPractical = 25; passMarks = 33
-                    }
-                    else -> {
-                        maxMcq = 30; maxWritten = 70; maxPractical = 0; passMarks = 33
-                    }
-                }
-                val maxMarks = maxMcq + maxWritten + maxPractical
+                val isIct = predefined.id == "154" ||
+                    predefined.title.contains("Information", true) ||
+                    predefined.title.contains("ICT", true)
+                val maxWritten = if (isIct) 50 else 100
+                val passMarks = if (isIct) 17 else 33
 
                 newSubjects.add(
                     SubjectEntity(
                         id = predefined.id,
                         title = predefined.title,
-                        maxMarks = maxMarks,
+                        maxMarks = maxWritten,
                         passMarks = passMarks,
-                        hasMcq = maxMcq > 0,
-                        maxMcq = maxMcq,
-                        hasWritten = maxWritten > 0,
+                        hasMcq = false,
+                        maxMcq = 0,
+                        hasWritten = true,
                         maxWritten = maxWritten,
-                        hasPractical = maxPractical > 0,
-                        maxPractical = maxPractical
+                        hasPractical = false,
+                        maxPractical = 0
                     )
                 )
             }
@@ -82,6 +62,40 @@ class AppRepository(
         if (newSubjects.isNotEmpty()) {
             dao.insertSubjects(newSubjects)
         }
+    }
+
+    suspend fun setAllSubjectsFullWritten(): List<SubjectEntity> {
+        val existingSubjects = dao.getAllSubjectsOnce()
+        val updated = existingSubjects.map { subj ->
+            val isIct = subj.id == "154" ||
+                subj.title.contains("ICT", true) ||
+                subj.title.contains("Information", true)
+            val targetMax = when {
+                isIct && subj.maxMarks == 50 -> 50
+                subj.maxMarks > 0 -> subj.maxMarks
+                isIct -> 50
+                else -> 100
+            }
+            val targetPass = when {
+                targetMax == 50 -> 17
+                targetMax == 100 -> 33
+                else -> ((targetMax * 33 + 99) / 100).coerceIn(1, (targetMax - 1).coerceAtLeast(1))
+            }
+            subj.copy(
+                maxMarks = targetMax,
+                passMarks = targetPass,
+                hasMcq = false,
+                maxMcq = 0,
+                hasWritten = true,
+                maxWritten = targetMax,
+                hasPractical = false,
+                maxPractical = 0
+            )
+        }
+        if (updated.isNotEmpty()) {
+            dao.insertSubjectsReplace(updated)
+        }
+        return updated
     }
 
     suspend fun insertSubject(subject: SubjectEntity) {

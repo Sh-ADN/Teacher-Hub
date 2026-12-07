@@ -15,14 +15,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.abutorab.teacher.hub.data.CalculationUtils
+import com.abutorab.teacher.hub.data.SubjectEntity
 import com.abutorab.teacher.hub.domain.TeacherViewModel
 import com.abutorab.teacher.hub.domain.TabulationRow
-import com.abutorab.teacher.hub.domain.SubjectResult
 
 data class SubjectTopper(
     val rank: Int,
     val roll: Int,
     val name: String,
+    val total: Double,
     val breakdown: String,
     val letterGrade: String
 )
@@ -115,7 +117,7 @@ fun MeritListTab(sortedStudents: List<TabulationRow>) {
                             Text(s.meritPosition.toString(), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = medalColor, textAlign = TextAlign.Center, modifier = Modifier.width(40.dp))
                             Text(s.student.rollNumber.toString(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, modifier = Modifier.width(44.dp))
                             Text(s.student.name, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                            Text(com.abutorab.teacher.hub.data.CalculationUtils.formatMark(s.totalMarks), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, modifier = Modifier.width(52.dp))
+                            Text(CalculationUtils.formatMark(s.totalMarks), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, modifier = Modifier.width(52.dp))
                             Text(if (s.failedSubjectCount > 0) "-" else "%.2f".format(s.finalGpa), style = MaterialTheme.typography.bodySmall, color = if (s.failedSubjectCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary, textAlign = TextAlign.Center, modifier = Modifier.width(48.dp))
                             Text(s.finalGrade, style = MaterialTheme.typography.bodySmall, color = if (s.failedSubjectCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, modifier = Modifier.width(48.dp))
                         }
@@ -130,14 +132,14 @@ fun MeritListTab(sortedStudents: List<TabulationRow>) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SubjectToppersTab(students: List<TabulationRow>, allSubjectsRaw: List<com.abutorab.teacher.hub.data.SubjectEntity>) {
+fun SubjectToppersTab(students: List<TabulationRow>, allSubjectsRaw: List<SubjectEntity>) {
     var topN by remember { mutableIntStateOf(3) }
     
     val subjectGroups = remember(students, topN, allSubjectsRaw) {
         allSubjectsRaw.mapNotNull { subject ->
             val validResults = students.mapNotNull { row ->
                 val sr = row.results[subject.id]
-                if (sr != null && (sr.mcq != null || sr.written != null || sr.practical != null)) {
+                if (sr != null && sr.isEntered) {
                     Pair(row, sr)
                 } else null
             }
@@ -161,23 +163,28 @@ fun SubjectToppersTab(students: List<TabulationRow>, allSubjectsRaw: List<com.ab
                     countAtCurrentRank++
                 }
                 
-                if (currentRank > topN && toppers.isNotEmpty() && sr.total != toppers.last().breakdown.substringAfter("=").toDoubleOrNull()) break
+                if (currentRank > topN && toppers.isNotEmpty() && sr.total != toppers.last().total) break
 
-                val parts = mutableListOf<String>()
-                if (subject.hasMcq) parts.add((sr.mcq ?: 0).toString())
-                if (subject.hasWritten) parts.add((sr.written ?: 0).toString())
-                if (subject.hasPractical) parts.add((sr.practical ?: 0).toString())
-                
-                val breakdown = if (parts.size > 1) {
-                    parts.joinToString("+") + "=${com.abutorab.teacher.hub.data.CalculationUtils.formatMark(sr.total)}"
+                val breakdown = if (sr.exactTotal != null) {
+                    CalculationUtils.formatMark(sr.total)
                 } else {
-                    com.abutorab.teacher.hub.data.CalculationUtils.formatMark(sr.total)
+                    val parts = mutableListOf<String>()
+                    if (subject.hasMcq) parts.add(sr.mcq?.toString() ?: "-")
+                    if (subject.hasWritten) parts.add(sr.written?.toString() ?: "-")
+                    if (subject.hasPractical) parts.add(sr.practical?.toString() ?: "-")
+
+                    if (parts.size > 1) {
+                        parts.joinToString("+") + "=${CalculationUtils.formatMark(sr.total)}"
+                    } else {
+                        CalculationUtils.formatMark(sr.total)
+                    }
                 }
 
                 toppers.add(SubjectTopper(
                     rank = currentRank,
                     roll = row.student.rollNumber,
                     name = row.student.name,
+                    total = sr.total,
                     breakdown = breakdown,
                     letterGrade = sr.grade.letter
                 ))
