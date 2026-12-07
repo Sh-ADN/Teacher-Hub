@@ -254,3 +254,115 @@ test("Schema validation rejects ghost fields, negative marks, invalid terms, and
     })
   );
 });
+
+test("Updating legacy cloud documents with extra fields succeeds when replaced with clean valid schema documents", async () => {
+  // Pre-populate legacy document with an old extra field bypassing rules
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection(`users/${ALICE_UID}/students`).doc("2026_99").set({
+      rollNumber: 99,
+      name: "Legacy Student",
+      year: 2026,
+      oldExtraField: "legacy_value",
+      deprecatedFlag: true,
+    });
+    await db.collection(`users/${ALICE_UID}/subjects`).doc("199").set({
+      id: "199",
+      title: "Legacy Subject",
+      maxMarks: 100,
+      passMarks: 33,
+      hasMcq: false,
+      maxMcq: 0,
+      hasWritten: true,
+      maxWritten: 100,
+      hasPractical: false,
+      maxPractical: 0,
+      legacySubjectCode: "SUBJ_199",
+    });
+    await db.collection(`users/${ALICE_UID}/marks`).doc("2026_ARDHOBARSHIK_99_199").set({
+      rollNumber: 99,
+      subjectId: "199",
+      mcq: 0,
+      written: 80,
+      practical: null,
+      year: 2026,
+      term: "ARDHOBARSHIK",
+      legacyTeacherNotes: "migrated",
+    });
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+
+  // Replacing legacy documents with clean, valid schema documents must succeed!
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/students`).doc("2026_99").set({
+      rollNumber: 99,
+      name: "Updated Student",
+      year: 2026,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/subjects`).doc("199").set({
+      id: "199",
+      title: "Updated Clean Subject",
+      maxMarks: 100,
+      passMarks: 33,
+      hasMcq: false,
+      maxMcq: 0,
+      hasWritten: true,
+      maxWritten: 100,
+      hasPractical: false,
+      maxPractical: 0,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/marks`).doc("2026_ARDHOBARSHIK_99_199").set({
+      rollNumber: 99,
+      subjectId: "199",
+      mcq: null,
+      written: 85,
+      practical: null,
+      year: 2026,
+      term: "ARDHOBARSHIK",
+    })
+  );
+
+  // But updates attempting to alter immutable keys must still fail
+  await assertFails(
+    aliceDb.collection(`users/${ALICE_UID}/students`).doc("2026_99").set({
+      rollNumber: 100, // changed rollNumber
+      name: "Altered Roll",
+      year: 2026,
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection(`users/${ALICE_UID}/subjects`).doc("199").set({
+      id: "999", // changed id
+      title: "Altered ID",
+      maxMarks: 100,
+      passMarks: 33,
+      hasMcq: false,
+      maxMcq: 0,
+      hasWritten: true,
+      maxWritten: 100,
+      hasPractical: false,
+      maxPractical: 0,
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection(`users/${ALICE_UID}/marks`).doc("2026_ARDHOBARSHIK_99_199").set({
+      rollNumber: 99,
+      subjectId: "199",
+      mcq: null,
+      written: 85,
+      practical: null,
+      year: 2026,
+      term: "BARSHIK", // changed term
+    })
+  );
+});
+

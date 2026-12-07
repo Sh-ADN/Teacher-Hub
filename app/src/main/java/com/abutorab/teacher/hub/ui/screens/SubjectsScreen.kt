@@ -205,7 +205,7 @@ fun SubjectsScreen(viewModel: TeacherViewModel) {
             onDismissRequest = { showFullWrittenConfirm = false },
             title = { Text("Set All Full Written") },
             text = {
-                Text("Update all existing subjects to Full Written only (disabling MCQ and Practical while keeping ICT's 50 max marks if set to 50) and sync subjects to the cloud?")
+                Text("Update all existing subjects to Full Written only (ICT and English 2nd Paper will be set to 50 marks, and all other subjects to 100 marks, with MCQ and Practical disabled) and sync subjects to the cloud?")
             },
             confirmButton = {
                 TextButton(
@@ -278,6 +278,8 @@ fun SubjectsScreen(viewModel: TeacherViewModel) {
 
         val isFullWritten100Preset = !hasMcq && hasWritten && !hasPractical &&
             parsedMax == 100 && parsedWritten == 100
+        val isFullWritten50Preset = !hasMcq && hasWritten && !hasPractical &&
+            parsedMax == 50 && parsedWritten == 50
         val isMcq30Written70Preset = hasMcq && hasWritten && !hasPractical &&
             parsedMax == 100 && parsedMcq == 30 && parsedWritten == 70
 
@@ -315,6 +317,20 @@ fun SubjectsScreen(viewModel: TeacherViewModel) {
                                 maxPractical = "0"
                             },
                             label = { Text("Full Written (100)") }
+                        )
+                        FilterChip(
+                            selected = isFullWritten50Preset,
+                            onClick = {
+                                maxMarks = "50"
+                                passMarks = "17"
+                                hasMcq = false
+                                maxMcq = "0"
+                                hasWritten = true
+                                maxWritten = "50"
+                                hasPractical = false
+                                maxPractical = "0"
+                            },
+                            label = { Text("Full Written (50)") }
                         )
                         FilterChip(
                             selected = isMcq30Written70Preset,

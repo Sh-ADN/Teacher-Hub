@@ -74,10 +74,11 @@ service cloud.firestore {
                          isValidStudent(incoming());
         allow update: if isOwner(userId) &&
                          isValidId(studentId) &&
+                         incoming().keys().hasAll(['rollNumber', 'name', 'year']) &&
+                         incoming().keys().hasOnly(['rollNumber', 'name', 'year']) &&
                          isValidStudent(incoming()) &&
                          incoming().rollNumber == existing().rollNumber &&
-                         incoming().year == existing().year &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['name']);
+                         incoming().year == existing().year;
         allow delete: if isOwner(userId) && isValidId(studentId);
       }
 
@@ -99,13 +100,18 @@ service cloud.firestore {
                          isValidSubject(incoming(), subjectId);
         allow update: if isOwner(userId) &&
                          isValidId(subjectId) &&
-                         isValidSubject(incoming(), subjectId) &&
-                         incoming().id == existing().id &&
-                         incoming().diff(existing()).affectedKeys().hasOnly([
-                           'title', 'maxMarks', 'passMarks',
+                         incoming().keys().hasAll([
+                           'id', 'title', 'maxMarks', 'passMarks',
                            'hasMcq', 'maxMcq', 'hasWritten', 'maxWritten',
                            'hasPractical', 'maxPractical'
-                         ]);
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'id', 'title', 'maxMarks', 'passMarks',
+                           'hasMcq', 'maxMcq', 'hasWritten', 'maxWritten',
+                           'hasPractical', 'maxPractical'
+                         ]) &&
+                         isValidSubject(incoming(), subjectId) &&
+                         incoming().id == existing().id;
         allow delete: if isOwner(userId) && isValidId(subjectId);
       }
 
@@ -122,12 +128,16 @@ service cloud.firestore {
                          isValidMark(incoming());
         allow update: if isOwner(userId) &&
                          isValidId(markId) &&
+                         incoming().keys().hasAll(['rollNumber', 'subjectId', 'year', 'term']) &&
+                         incoming().keys().hasOnly([
+                           'rollNumber', 'subjectId', 'mcq', 'written',
+                           'practical', 'year', 'term'
+                         ]) &&
                          isValidMark(incoming()) &&
                          incoming().rollNumber == existing().rollNumber &&
                          incoming().subjectId == existing().subjectId &&
                          incoming().year == existing().year &&
-                         incoming().term == existing().term &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['mcq', 'written', 'practical']);
+                         incoming().term == existing().term;
         allow delete: if isOwner(userId) && isValidId(markId);
       }
     }

@@ -88,6 +88,9 @@ class TeacherViewModel(
     private val _showSyncConflictDialog = MutableStateFlow(false)
     val showSyncConflictDialog: StateFlow<Boolean> = _showSyncConflictDialog.asStateFlow()
 
+    private val _showDifferentAccountDialog = MutableStateFlow<String?>(null)
+    val showDifferentAccountDialog: StateFlow<String?> = _showDifferentAccountDialog.asStateFlow()
+
     fun signInWithGoogle(context: Context) {
         viewModelScope.launch {
             updateSyncStatus(SyncStatus.Syncing)
@@ -99,6 +102,13 @@ class TeacherViewModel(
 
                 val lastUid = userPrefs.getString("last_signed_in_uid", null)
                 val isDifferentAccount = lastUid != null && lastUid != uid
+                val hasLocal = syncManager.hasLocalData()
+
+                if (isDifferentAccount && hasLocal) {
+                    updateSyncStatus(SyncStatus.Idle)
+                    _showDifferentAccountDialog.value = email
+                    return@launch
+                }
 
                 if (isDifferentAccount) {
                     repository.clearAllDataGlobal()
@@ -123,7 +133,6 @@ class TeacherViewModel(
                 val cloudRes = syncManager.hasCloudData(uid)
                 cloudRes.fold(
                     onSuccess = { hasCloud ->
-                        val hasLocal = syncManager.hasLocalData()
                         when {
                             !hasCloud && hasLocal -> {
                                 syncManager.pushAllToCloud(uid).fold(
@@ -154,6 +163,56 @@ class TeacherViewModel(
                 updateSyncStatus(SyncStatus.Error(e.message ?: "Sign-in failed"))
                 android.widget.Toast.makeText(context, "Sign-in failed: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
             }
+        }
+    }
+
+    fun confirmSwitchAccountAndClearLocal() {
+        val user = authManager.getCurrentUser() ?: run {
+            _showDifferentAccountDialog.value = null
+            return
+        }
+        viewModelScope.launch {
+            updateSyncStatus(SyncStatus.Syncing)
+            repository.clearAllDataGlobal()
+            repository.ensurePredefinedSubjectsExist()
+            _geminiApiKey.value = ""
+
+            val email = user.email ?: ""
+            val name = user.displayName ?: "Senior Teacher"
+            val uid = user.uid
+
+            userPrefs.edit()
+                .putBoolean("is_logged_in", true)
+                .putString("user_email", email)
+                .putString("teacher_name", name)
+                .putString("last_signed_in_uid", uid)
+                .remove("gemini_api_key")
+                .remove("last_synced_at")
+                .apply()
+
+            _isLoggedIn.value = true
+            _userEmail.value = email
+            _teacherName.value = name
+
+            syncManager.pullAllFromCloud(uid).fold(
+                onSuccess = {
+                    updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis()))
+                },
+                onFailure = { e ->
+                    updateSyncStatus(SyncStatus.Error(e.message ?: "Cloud pull failed"))
+                }
+            )
+            _showDifferentAccountDialog.value = null
+        }
+    }
+
+    fun cancelSwitchAccount(context: Context) {
+        viewModelScope.launch {
+            authManager.signOut(context)
+            userPrefs.edit().putBoolean("is_logged_in", false).apply()
+            _isLoggedIn.value = false
+            updateSyncStatus(SyncStatus.Idle)
+            _showDifferentAccountDialog.value = null
         }
     }
 
@@ -357,23 +416,29 @@ class TeacherViewModel(
             if (currentUser != null) {
                 val uid = currentUser.uid
                 val lastUid = userPrefs.getString("last_signed_in_uid", null)
-                if (lastUid != null && lastUid != uid) {
-                    repository.clearAllDataGlobal()
-                    repository.ensurePredefinedSubjectsExist()
-                    _geminiApiKey.value = ""
-                    userPrefs.edit()
-                        .remove("gemini_api_key")
-                        .remove("last_synced_at")
-                        .apply()
-                }
-                userPrefs.edit().putString("last_signed_in_uid", uid).apply()
-                updateSyncStatus(SyncStatus.Syncing)
-                val cloudRes = syncManager.hasCloudData(uid)
-                cloudRes.fold(
-                    onSuccess = { hasCloud ->
-                        val hasLocal = syncManager.hasLocalData()
-                        when {
-                            !hasCloud && hasLocal -> {
+                val isDifferent = lastUid != null && lastUid != uid
+                val hasLocal = syncManager.hasLocalData()
+
+                if (isDifferent && hasLocal) {
+                    _showDifferentAccountDialog.value = currentUser.email ?: ""
+                    updateSyncStatus(SyncStatus.Idle)
+                } else {
+                    if (isDifferent) {
+                        repository.clearAllDataGlobal()
+                        repository.ensurePredefinedSubjectsExist()
+                        _geminiApiKey.value = ""
+                        userPrefs.edit()
+                            .remove("gemini_api_key")
+                            .remove("last_synced_at")
+                            .apply()
+                    }
+                    userPrefs.edit().putString("last_signed_in_uid", uid).apply()
+                    updateSyncStatus(SyncStatus.Syncing)
+                    val cloudRes = syncManager.hasCloudData(uid)
+                    cloudRes.fold(
+                        onSuccess = { hasCloud ->
+                            when {
+                                !hasCloud && hasLocal -> {
                                 syncManager.pushAllToCloud(uid).fold(
                                     onSuccess = { updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis())) },
                                     onFailure = { e -> updateSyncStatus(SyncStatus.Error(e.message ?: "Startup push failed")) }
@@ -402,6 +467,7 @@ class TeacherViewModel(
                         updateSyncStatus(SyncStatus.Error(e.message ?: "Cloud check failed"))
                     }
                 )
+                }
             }
         }
     }

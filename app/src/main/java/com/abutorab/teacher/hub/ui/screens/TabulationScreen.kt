@@ -143,8 +143,8 @@ fun TabulationScreen(viewModel: TeacherViewModel, onNavigateToMarksheet: (Int) -
                                         val key = rowData.student.rollNumber to subj.id
                                         val ardhoMark = ardhoMap[key]
                                         val barshikMark = barshikMap[key]
-                                        val ardhoTotal = (ardhoMark?.mcq ?: 0) + (ardhoMark?.written ?: 0) + (ardhoMark?.practical ?: 0)
-                                        val barshikTotal = (barshikMark?.mcq ?: 0) + (barshikMark?.written ?: 0) + (barshikMark?.practical ?: 0)
+                                        val ardhoTotal = CalculationUtils.getActiveTotal(ardhoMark, subj)
+                                        val barshikTotal = CalculationUtils.getActiveTotal(barshikMark, subj)
 
                                         val exactTotalStr = CalculationUtils.formatMark(sr.total)
 

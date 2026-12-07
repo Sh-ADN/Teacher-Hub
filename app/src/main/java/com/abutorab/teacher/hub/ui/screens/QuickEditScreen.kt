@@ -56,6 +56,7 @@ fun QuickEditScreen(viewModel: TeacherViewModel) {
     val selectedYearInt by viewModel.selectedYearInt.collectAsStateWithLifecycle()
     val selectedTerm by viewModel.selectedTerm.collectAsStateWithLifecycle()
     val allMarks by viewModel.allMarks.collectAsStateWithLifecycle()
+    val schoolName by viewModel.schoolName.collectAsStateWithLifecycle()
 
     val animatedSurfaceVariant by animateColorAsState(targetValue = MaterialTheme.colorScheme.surfaceVariant, animationSpec = tween(300))
     val animatedOnSurfaceVariant by animateColorAsState(targetValue = MaterialTheme.colorScheme.onSurfaceVariant, animationSpec = tween(300))
@@ -141,6 +142,7 @@ fun QuickEditScreen(viewModel: TeacherViewModel) {
                 subject = selectedSubject!!,
                 students = allStudents,
                 marks = allMarks.filter { it.subjectId == selectedSubject!!.id },
+                schoolName = schoolName,
                 onDismiss = { showVerificationSheet = false }
             )
         }

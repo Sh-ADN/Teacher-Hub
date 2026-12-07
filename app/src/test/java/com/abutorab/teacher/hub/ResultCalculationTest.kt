@@ -197,4 +197,90 @@ class ResultCalculationTest {
         assertEquals(listOf(4, 5, 3, 2, 1), ranked.map { it.student.rollNumber })
         assertEquals(listOf(1, 2, 3, 4, 0), ranked.map { it.meritPosition })
     }
+
+    @Test
+    fun testGetActiveTotalIgnoresDisabledComponents() {
+        val fullWrittenSubject = SubjectEntity(
+            id = "101",
+            title = "Bangla 1st",
+            maxMarks = 100,
+            passMarks = 33,
+            hasMcq = false,
+            maxMcq = 0,
+            hasWritten = true,
+            maxWritten = 100,
+            hasPractical = false,
+            maxPractical = 0
+        )
+
+        val markWithStaleComponents = MarkEntity(
+            rollNumber = 1,
+            subjectId = "101",
+            year = 2026,
+            term = "ARDHOBARSHIK",
+            mcq = 25,
+            written = 65,
+            practical = 15
+        )
+
+        // Only written (65) should be counted; mcq (25) and practical (15) are ignored
+        assertEquals(65, CalculationUtils.getActiveTotal(markWithStaleComponents, fullWrittenSubject))
+        // Null mark returns 0
+        assertEquals(0, CalculationUtils.getActiveTotal(null, fullWrittenSubject))
+
+        val mcqWrittenSubject = SubjectEntity(
+            id = "102",
+            title = "Science",
+            maxMarks = 100,
+            passMarks = 33,
+            hasMcq = true,
+            maxMcq = 30,
+            hasWritten = true,
+            maxWritten = 70,
+            hasPractical = false,
+            maxPractical = 0
+        )
+        // mcq (25) + written (65) = 90; practical (15) ignored
+        assertEquals(90, CalculationUtils.getActiveTotal(markWithStaleComponents, mcqWrittenSubject))
+
+        // Verify that Somonnito 50/50 equation numerator equals 2x exact total even with stale component data
+        val barshikWithStale = MarkEntity(
+            rollNumber = 1,
+            subjectId = "101",
+            year = 2026,
+            term = "BARSHIK",
+            mcq = 30,
+            written = 75,
+            practical = 10
+        )
+        val ardhoTotal = CalculationUtils.getActiveTotal(markWithStaleComponents, fullWrittenSubject)
+        val barshikTotal = CalculationUtils.getActiveTotal(barshikWithStale, fullWrittenSubject)
+        val exactTotal = CalculationUtils.getSomonnitoExactTotal(
+            markWithStaleComponents,
+            barshikWithStale,
+            ardhoPercent = 50,
+            subject = fullWrittenSubject
+        )!!
+
+        assertEquals(65, ardhoTotal)
+        assertEquals(75, barshikTotal)
+        assertEquals(70.0, exactTotal, 0.001)
+        assertEquals(ardhoTotal + barshikTotal, (exactTotal * 2).toInt())
+    }
+
+    @Test
+    fun testFiftyMarkSubjectGrading() {
+        // Out of 50, passMarks = 17:
+        // 40/50 is 80% -> A+
+        assertEquals("A+", calculateGrade(40.0, 50, passMarks = 17).letter)
+        assertEquals(5.0, calculateGrade(40.0, 50, passMarks = 17).point, 0.01)
+
+        // 17/50 is 34% -> D
+        assertEquals("D", calculateGrade(17.0, 50, passMarks = 17).letter)
+        assertEquals(1.0, calculateGrade(17.0, 50, passMarks = 17).point, 0.01)
+
+        // 16.5/50 < 17 -> F
+        assertEquals("F", calculateGrade(16.5, 50, passMarks = 17).letter)
+        assertEquals(0.0, calculateGrade(16.5, 50, passMarks = 17).point, 0.01)
+    }
 }

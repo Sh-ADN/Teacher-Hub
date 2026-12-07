@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -27,29 +28,67 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import com.abutorab.teacher.hub.data.StudentEntity
 import com.abutorab.teacher.hub.domain.TeacherViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.InputStreamReader
+
+private fun normalizeBengaliDigits(input: String): String {
+    return input.map { char ->
+        when (char) {
+            '০' -> '0'
+            '১' -> '1'
+            '২' -> '2'
+            '৩' -> '3'
+            '৪' -> '4'
+            '৫' -> '5'
+            '৬' -> '6'
+            '৭' -> '7'
+            '৮' -> '8'
+            '৯' -> '9'
+            else -> char
+        }
+    }.joinToString("")
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StudentsScreen(viewModel: TeacherViewModel) {
     val searchQuery by viewModel.studentSearchQuery.collectAsStateWithLifecycle()
     val students by viewModel.filteredStudents.collectAsStateWithLifecycle()
+    val allStudents by viewModel.allStudents.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var showAddDialog by remember { mutableStateOf(false) }
     var editingStudent by remember { mutableStateOf<StudentEntity?>(null) }
     var studentToDelete by remember { mutableStateOf<StudentEntity?>(null) }
     
     val csvFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        uri?.let {
-            try {
-                context.contentResolver.openInputStream(it)?.use { inputStream ->
-                    val csvData = BufferedReader(InputStreamReader(inputStream)).readText()
-                    viewModel.importStudentsFromCsv(csvData)
+        if (uri != null) {
+            coroutineScope.launch {
+                try {
+                    val (csvData, count) = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                            val text = BufferedReader(InputStreamReader(inputStream)).readText()
+                            val validCount = text.lines().count { line ->
+                                if (line.isBlank()) return@count false
+                                val parts = line.split(",")
+                                parts.size >= 2 && parts[0].trim().toIntOrNull() != null && parts[1].trim().isNotBlank()
+                            }
+                            text to validCount
+                        } ?: throw Exception("Cannot open selected file")
+                    }
+                    if (count > 0) {
+                        viewModel.importStudentsFromCsv(csvData)
+                        Toast.makeText(context, "Successfully imported $count student(s)", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "No valid students found in CSV", Toast.LENGTH_LONG).show()
+                    }
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Failed to read CSV: ${e.localizedMessage ?: e.message}", Toast.LENGTH_LONG).show()
                 }
-            } catch (e: Exception) {
-                e.printStackTrace()
             }
         }
     }
@@ -177,7 +216,7 @@ fun StudentsScreen(viewModel: TeacherViewModel) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = rollText,
-                        onValueChange = { rollText = it },
+                        onValueChange = { rollText = normalizeBengaliDigits(it) },
                         label = { Text("Roll Number") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
@@ -191,7 +230,7 @@ fun StudentsScreen(viewModel: TeacherViewModel) {
                     )
                     if (st == null) {
                         val typedRoll = rollText.toIntOrNull()
-                        val existing = if (typedRoll != null) students.find { it.rollNumber == typedRoll } else null
+                        val existing = if (typedRoll != null) allStudents.find { it.rollNumber == typedRoll } else null
                         if (existing != null) {
                             Text(
                                 text = "Roll ${existing.rollNumber} already exists — saving will only update the name, marks will be kept",
@@ -205,7 +244,7 @@ fun StudentsScreen(viewModel: TeacherViewModel) {
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val roll = rollText.toIntOrNull()
+                        val roll = normalizeBengaliDigits(rollText).toIntOrNull()
                         val trimmedName = name.trim()
                         if (roll != null && trimmedName.isNotBlank()) {
                             if (st == null) {

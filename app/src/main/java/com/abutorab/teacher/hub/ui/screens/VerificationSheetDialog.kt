@@ -73,6 +73,7 @@ private fun formatBreakdown(mcq: Int?, written: Int?, practical: Int?, total: In
     if (written != null) parts.add(written.toString())
     if (practical != null) parts.add(practical.toString())
     if (parts.isEmpty()) return "-"
+    if (parts.size == 1) return parts.first()
     return parts.joinToString("+") + " = $total"
 }
 
@@ -89,11 +90,12 @@ fun VerificationSheetDialog(
     subject: SubjectEntity,
     students: List<StudentEntity>,
     marks: List<MarkEntity>,
+    schoolName: String = SCHOOL_NAME,
     onDismiss: () -> Unit
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            VerificationSheetContent(year, term, subject, students, marks, onDismiss)
+            VerificationSheetContent(year, term, subject, students, marks, schoolName, onDismiss)
         }
     }
 }
@@ -106,6 +108,7 @@ private fun VerificationSheetContent(
     subject: SubjectEntity,
     students: List<StudentEntity>,
     marks: List<MarkEntity>,
+    schoolName: String,
     onDismiss: () -> Unit
 ) {
     var useBengali by remember { mutableStateOf(true) }
@@ -116,7 +119,15 @@ private fun VerificationSheetContent(
     val marksByStudent = remember(marks) { marks.associateBy { it.rollNumber } }
     
     val maxRoll = remember(students) { students.maxOfOrNull { it.rollNumber } ?: 0 }
-    val allRolls = remember(maxRoll) { if (maxRoll <= 0) emptyList() else (1..maxRoll).toList() }
+    val allRolls = remember(students, maxRoll) {
+        if (students.isEmpty()) {
+            emptyList()
+        } else if (maxRoll > students.size + 100) {
+            students.map { it.rollNumber }.sorted()
+        } else {
+            (1..maxRoll).toList()
+        }
+    }
     
     val enteredCount = remember(students, marksByStudent, subject) {
         students.count { s ->
@@ -147,7 +158,7 @@ private fun VerificationSheetContent(
         }
     ) { innerPadding ->
         Column(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
-            SheetHeader(year, term, subject, useBengali)
+            SheetHeader(year, term, subject, useBengali, schoolName)
             
             val enteredStr = localize(enteredCount.toString(), useBengali)
             val totalStr = localize(students.size.toString(), useBengali)
@@ -203,7 +214,7 @@ private fun ControlStrip(
             Switch(checked = showTotal, onCheckedChange = onShowTotalChange, modifier = Modifier.padding(start = 6.dp))
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onZoomOut, enabled = zoomIndex > 0, modifier = Modifier.size(32.dp)) {
+            IconButton(onClick = onZoomOut, enabled = zoomIndex > 0, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Default.ZoomOut, contentDescription = "Zoom out")
             }
             Text(
@@ -212,7 +223,7 @@ private fun ControlStrip(
                 modifier = Modifier.width(36.dp),
                 textAlign = TextAlign.Center
             )
-            IconButton(onClick = onZoomIn, enabled = zoomIndex < ZOOM_LEVELS.lastIndex, modifier = Modifier.size(32.dp)) {
+            IconButton(onClick = onZoomIn, enabled = zoomIndex < ZOOM_LEVELS.lastIndex, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Default.ZoomIn, contentDescription = "Zoom in")
             }
         }
@@ -239,9 +250,9 @@ private fun NumeralToggle(useBengali: Boolean, onChange: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun SheetHeader(year: Int, term: String, subject: SubjectEntity, useBengali: Boolean) {
+private fun SheetHeader(year: Int, term: String, subject: SubjectEntity, useBengali: Boolean, schoolName: String) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Text(SCHOOL_NAME, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
+        Text(schoolName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
         HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
         Text(
             text = "পরীক্ষা: ${examPeriodLabel(term)}, ${localize(year.toString(), useBengali)}",

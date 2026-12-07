@@ -29,6 +29,14 @@ class AppRepository(
         }
     }
 
+    private fun isFiftyMarkSubject(id: String, title: String): Boolean {
+        return id == "154" ||
+            title.contains("ICT", true) ||
+            title.contains("Information", true) ||
+            id == "108" ||
+            (title.contains("English", true) && title.contains("2nd", true))
+    }
+
     suspend fun ensurePredefinedSubjectsExist() {
         val existingSubjects = dao.getAllSubjectsOnce()
         val existingIds = existingSubjects.map { it.id }.toSet()
@@ -36,11 +44,9 @@ class AppRepository(
 
         com.abutorab.teacher.hub.domain.PREDEFINED_SUBJECTS.forEach { predefined ->
             if (predefined.id !in existingIds) {
-                val isIct = predefined.id == "154" ||
-                    predefined.title.contains("Information", true) ||
-                    predefined.title.contains("ICT", true)
-                val maxWritten = if (isIct) 50 else 100
-                val passMarks = if (isIct) 17 else 33
+                val isFifty = isFiftyMarkSubject(predefined.id, predefined.title)
+                val maxWritten = if (isFifty) 50 else 100
+                val passMarks = if (isFifty) 17 else 33
 
                 newSubjects.add(
                     SubjectEntity(
@@ -67,20 +73,9 @@ class AppRepository(
     suspend fun setAllSubjectsFullWritten(): List<SubjectEntity> {
         val existingSubjects = dao.getAllSubjectsOnce()
         val updated = existingSubjects.map { subj ->
-            val isIct = subj.id == "154" ||
-                subj.title.contains("ICT", true) ||
-                subj.title.contains("Information", true)
-            val targetMax = when {
-                isIct && subj.maxMarks == 50 -> 50
-                subj.maxMarks > 0 -> subj.maxMarks
-                isIct -> 50
-                else -> 100
-            }
-            val targetPass = when {
-                targetMax == 50 -> 17
-                targetMax == 100 -> 33
-                else -> ((targetMax * 33 + 99) / 100).coerceIn(1, (targetMax - 1).coerceAtLeast(1))
-            }
+            val isFifty = isFiftyMarkSubject(subj.id, subj.title)
+            val targetMax = if (isFifty) 50 else 100
+            val targetPass = if (isFifty) 17 else 33
             subj.copy(
                 maxMarks = targetMax,
                 passMarks = targetPass,

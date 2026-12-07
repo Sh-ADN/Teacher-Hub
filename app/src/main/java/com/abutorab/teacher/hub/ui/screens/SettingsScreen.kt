@@ -40,6 +40,7 @@ fun SettingsScreen(
     val schoolName by viewModel.schoolName.collectAsStateWithLifecycle()
     val userEmail by viewModel.userEmail.collectAsStateWithLifecycle()
     val showSyncConflictDialog by viewModel.showSyncConflictDialog.collectAsStateWithLifecycle()
+    val showDifferentAccountDialog by viewModel.showDifferentAccountDialog.collectAsStateWithLifecycle()
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
     
     val uriHandler = LocalUriHandler.current
@@ -547,6 +548,36 @@ fun SettingsScreen(
                 }
             },
             dismissButton = null
+        )
+    }
+
+    if (showDifferentAccountDialog != null) {
+        val newEmail = showDifferentAccountDialog ?: ""
+        AlertDialog(
+            onDismissRequest = { viewModel.cancelSwitchAccount(context) },
+            icon = { Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text("Switch Google Account?") },
+            text = {
+                Text("Local offline records on this device belong to a previous Google account. Switching to $newEmail will clear this device's local data before syncing.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.confirmSwitchAccountAndClearLocal() },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Clear Local & Switch Account")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { viewModel.cancelSwitchAccount(context) }
+                ) {
+                    Text("Cancel & Keep Local Data")
+                }
+            }
         )
     }
 }

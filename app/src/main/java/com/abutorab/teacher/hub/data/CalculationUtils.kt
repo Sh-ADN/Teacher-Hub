@@ -3,6 +3,14 @@ package com.abutorab.teacher.hub.data
 import kotlin.math.roundToInt
 
 object CalculationUtils {
+    fun getActiveTotal(mark: MarkEntity?, subject: SubjectEntity): Int {
+        if (mark == null) return 0
+        val m = if (subject.hasMcq) mark.mcq ?: 0 else 0
+        val w = if (subject.hasWritten) mark.written ?: 0 else 0
+        val p = if (subject.hasPractical) mark.practical ?: 0 else 0
+        return m + w + p
+    }
+
     fun getSomonnitoExactTotal(
         ardho: MarkEntity?,
         barshik: MarkEntity?,
