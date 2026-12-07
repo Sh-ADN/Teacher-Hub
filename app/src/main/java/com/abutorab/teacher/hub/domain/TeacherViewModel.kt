@@ -336,8 +336,12 @@ class TeacherViewModel(
                                 )
                             }
                             hasCloud && hasLocal -> {
-                                updateSyncStatus(SyncStatus.Idle)
-                                _showSyncConflictDialog.value = true
+                                val lastSync = userPrefs.getLong("last_synced_at", 0L)
+                                if (lastSync > 0) {
+                                    updateSyncStatus(SyncStatus.Synced(lastSync))
+                                } else {
+                                    updateSyncStatus(SyncStatus.Idle)
+                                }
                             }
                             else -> {
                                 updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis()))
@@ -586,8 +590,7 @@ class TeacherViewModel(
 
     private val activePushJobs = mutableMapOf<String, kotlinx.coroutines.Job>()
 
-    fun saveMark(rollNumber: Int, mcq: Int?, written: Int?, practical: Int?) {
-        val subjectId = selectedSubject.value?.id ?: return
+    fun saveMark(subjectId: String, rollNumber: Int, mcq: Int?, written: Int?, practical: Int?) {
         val year = _selectedYearInt.value
         val term = _selectedTerm.value
         val jobKey = "${year}_${term}_${rollNumber}_${subjectId}"
@@ -616,20 +619,36 @@ class TeacherViewModel(
     }
 
     // --- TABULATION STATE ---
-    val tabulationData = combine(allStudents, allMarks, allSubjects) { students, marks, subjects ->
-        val marksByStudent = marks.groupBy { it.rollNumber }
+    val tabulationData = combine(allStudents, allMarks, allSubjects, ardhoMarks, barshikMarks) { students, marks, subjects, ardhoList, barshikList ->
+        val term = _selectedTerm.value
+        val ardhoPct = _ardhoPercent.value
+        val ardhoMap = ardhoList.associateBy { Pair(it.rollNumber, it.subjectId) }
+        val barshikMap = barshikList.associateBy { Pair(it.rollNumber, it.subjectId) }
+        val termMarksMap = marks.associateBy { Pair(it.rollNumber, it.subjectId) }
+
+        val isSomonnito = term == "SOMONNITO"
 
         val tabulationRows = students.map { student ->
-            val studentMarks = marksByStudent[student.rollNumber] ?: emptyList()
-            val rawResults = studentMarks.associateBy { it.subjectId }
-
             // Build full results map ensuring every subject exists (even if missing/null)
             val results = subjects.associate { subj ->
-                val mark = rawResults[subj.id]
-                subj.id to SubjectResult(subj, mark?.mcq, mark?.written, mark?.practical)
+                val key = Pair(student.rollNumber, subj.id)
+                val sr = if (isSomonnito) {
+                    val ardho = ardhoMap[key]
+                    val barshik = barshikMap[key]
+                    val exact = CalculationUtils.getSomonnitoExactTotal(ardho, barshik, ardhoPct)
+                    if (exact != null) {
+                        SubjectResult(subj, null, null, null, exactTotal = exact)
+                    } else {
+                        SubjectResult(subj, null, null, null, exactTotal = null)
+                    }
+                } else {
+                    val mark = termMarksMap[key]
+                    SubjectResult(subj, mark?.mcq, mark?.written, mark?.practical)
+                }
+                subj.id to sr
             }
 
-            var totalMarks = 0
+            var totalMarks = 0.0
             var totalPoints = 0.0
             var failedSubjectCount = 0
             var normalSubjectCount = 0
@@ -642,8 +661,8 @@ class TeacherViewModel(
             val combinedSubjects = setOfNotNull(bangla1?.subject?.id, bangla2?.subject?.id, english1?.subject?.id, english2?.subject?.id)
 
             fun processCombined(paper1: SubjectResult?, paper2: SubjectResult?) {
-                val p1Inputted = paper1?.let { it.mcq != null || it.written != null || it.practical != null } == true
-                val p2Inputted = paper2?.let { it.mcq != null || it.written != null || it.practical != null } == true
+                val p1Inputted = paper1?.isEntered == true
+                val p2Inputted = paper2?.isEntered == true
 
                 if (paper1 != null && paper2 != null) {
                     if (p1Inputted && p2Inputted) {
@@ -695,8 +714,7 @@ class TeacherViewModel(
 
             results.values.forEach { result ->
                 if (!combinedSubjects.contains(result.subject.id)) {
-                    val isInputted = result.mcq != null || result.written != null || result.practical != null
-                    if (isInputted) {
+                    if (result.isEntered) {
                         totalMarks += result.total
 
                         val grade = calculateGrade(result.total, result.subject.maxMarks, result.subject.passMarks)

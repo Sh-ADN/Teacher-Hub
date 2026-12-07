@@ -51,6 +51,16 @@ fun AIScanDialog(
         )
     }
 
+    fun normalizeDigits(input: String): String {
+        val bengali = charArrayOf('০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯')
+        val english = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9')
+        var res = input
+        for (i in bengali.indices) {
+            res = res.replace(bengali[i], english[i])
+        }
+        return res
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -81,16 +91,20 @@ fun AIScanDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(rows, key = { it.id }) { row ->
-                        val rollInt = row.roll.toIntOrNull()
+                        val normalizedRoll = normalizeDigits(row.roll)
+                        val rollInt = normalizedRoll.toIntOrNull()
                         val isUnknownRoll = rollInt == null || rollInt !in validRolls
 
-                        val mcqInt = row.mcq.toIntOrNull()
+                        val normalizedMcq = normalizeDigits(row.mcq)
+                        val mcqInt = normalizedMcq.toIntOrNull()
                         val isMcqInvalid = subject.hasMcq && row.mcq.isNotBlank() && (mcqInt == null || mcqInt < 0 || mcqInt > subject.maxMcq)
 
-                        val writtenInt = row.written.toIntOrNull()
+                        val normalizedWritten = normalizeDigits(row.written)
+                        val writtenInt = normalizedWritten.toIntOrNull()
                         val isWrittenInvalid = subject.hasWritten && row.written.isNotBlank() && (writtenInt == null || writtenInt < 0 || writtenInt > subject.maxWritten)
 
-                        val practicalInt = row.practical.toIntOrNull()
+                        val normalizedPractical = normalizeDigits(row.practical)
+                        val practicalInt = normalizedPractical.toIntOrNull()
                         val isPracticalInvalid = subject.hasPractical && row.practical.isNotBlank() && (practicalInt == null || practicalInt < 0 || practicalInt > subject.maxPractical)
 
                         Card(
@@ -203,15 +217,22 @@ fun AIScanDialog(
                         val validItems = mutableListOf<ScanResultItem>()
 
                         for (row in rows) {
-                            val r = row.roll.toIntOrNull()
+                            val normalizedRoll = normalizeDigits(row.roll)
+                            val r = normalizedRoll.toIntOrNull()
                             if (r == null || r !in validRolls) {
                                 skippedCount++
                                 continue
                             }
 
-                            val m = if (subject.hasMcq && row.mcq.isNotBlank()) row.mcq.toIntOrNull() else null
-                            val w = if (subject.hasWritten && row.written.isNotBlank()) row.written.toIntOrNull() else null
-                            val p = if (subject.hasPractical && row.practical.isNotBlank()) row.practical.toIntOrNull() else null
+                            val m = if (subject.hasMcq && row.mcq.isNotBlank()) normalizeDigits(row.mcq).toIntOrNull() else null
+                            val w = if (subject.hasWritten && row.written.isNotBlank()) normalizeDigits(row.written).toIntOrNull() else null
+                            val p = if (subject.hasPractical && row.practical.isNotBlank()) normalizeDigits(row.practical).toIntOrNull() else null
+
+                            // Skip saving if all marks are null/blank (so a blank scanned row never overwrites existing marks)
+                            if (m == null && w == null && p == null) {
+                                skippedCount++
+                                continue
+                            }
 
                             val isInvalid = (subject.hasMcq && row.mcq.isNotBlank() && (m == null || m < 0 || m > subject.maxMcq)) ||
                                             (subject.hasWritten && row.written.isNotBlank() && (w == null || w < 0 || w > subject.maxWritten)) ||

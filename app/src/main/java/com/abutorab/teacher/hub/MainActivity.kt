@@ -5,10 +5,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.abutorab.teacher.hub.domain.TeacherViewModel
@@ -24,34 +22,48 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: TeacherViewModel = viewModel()
             val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+            val selectedYearInt by viewModel.selectedYearInt.collectAsStateWithLifecycle()
+            val selectedTerm by viewModel.selectedTerm.collectAsStateWithLifecycle()
+
             val isDark = when (themeMode) {
                 "dark" -> true
                 "light" -> false
                 else -> isSystemInDarkTheme()
             }
-            TeacherHubTheme(darkTheme = isDark) {
-                var pickedYear by rememberSaveable { mutableStateOf<Int?>(null) }
-                var pickedTerm by rememberSaveable { mutableStateOf<String?>(null) }
 
-                if (pickedYear != null && pickedTerm != null) {
-                    viewModel.setYearAndTerm(pickedYear!!, pickedTerm!!)
+            TeacherHubTheme(darkTheme = isDark) {
+                var sessionPicked by rememberSaveable { mutableStateOf(false) }
+                var tempPickedYear by rememberSaveable { mutableStateOf<Int?>(null) }
+                var lastYear by rememberSaveable { mutableStateOf(2026) }
+                var lastTerm by rememberSaveable { mutableStateOf("ARDHOBARSHIK") }
+
+                LaunchedEffect(selectedYearInt, selectedTerm) {
+                    lastYear = selectedYearInt
+                    lastTerm = selectedTerm
+                }
+
+                LaunchedEffect(Unit) {
+                    if (sessionPicked) {
+                        viewModel.setYearAndTerm(lastYear, lastTerm)
+                    }
                 }
 
                 when {
-                    pickedYear == null -> {
-                        YearPickerScreen(onYearSelected = { year ->
-                            pickedYear = year
-                        })
-                    }
-                    pickedTerm == null -> {
-                        TermPickerScreen(
-                            selectedYear = pickedYear!!,
-                            onTermSelected = { term ->
-                                pickedTerm = term
-                                viewModel.setYearAndTerm(pickedYear!!, term)
-                            },
-                            onBack = { pickedYear = null }
-                        )
+                    !sessionPicked -> {
+                        if (tempPickedYear == null) {
+                            YearPickerScreen(onYearSelected = { year ->
+                                tempPickedYear = year
+                            })
+                        } else {
+                            TermPickerScreen(
+                                selectedYear = tempPickedYear!!,
+                                onTermSelected = { term ->
+                                    viewModel.setYearAndTerm(tempPickedYear!!, term)
+                                    sessionPicked = true
+                                },
+                                onBack = { tempPickedYear = null }
+                            )
+                        }
                     }
                     else -> {
                         MainScreen(viewModel = viewModel)

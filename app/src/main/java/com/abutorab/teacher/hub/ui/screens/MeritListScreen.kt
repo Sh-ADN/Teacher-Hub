@@ -115,7 +115,7 @@ fun MeritListTab(sortedStudents: List<TabulationRow>) {
                             Text(s.meritPosition.toString(), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = medalColor, textAlign = TextAlign.Center, modifier = Modifier.width(40.dp))
                             Text(s.student.rollNumber.toString(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, modifier = Modifier.width(44.dp))
                             Text(s.student.name, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                            Text(s.totalMarks.toString(), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, modifier = Modifier.width(52.dp))
+                            Text(com.abutorab.teacher.hub.data.CalculationUtils.formatMark(s.totalMarks), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, modifier = Modifier.width(52.dp))
                             Text(if (s.failedSubjectCount > 0) "-" else "%.2f".format(s.finalGpa), style = MaterialTheme.typography.bodySmall, color = if (s.failedSubjectCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary, textAlign = TextAlign.Center, modifier = Modifier.width(48.dp))
                             Text(s.finalGrade, style = MaterialTheme.typography.bodySmall, color = if (s.failedSubjectCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, modifier = Modifier.width(48.dp))
                         }
@@ -149,7 +149,7 @@ fun SubjectToppersTab(students: List<TabulationRow>, allSubjectsRaw: List<com.ab
             val toppers = mutableListOf<SubjectTopper>()
             var currentRank = 1
             var countAtCurrentRank = 0
-            var previousTotal = -1
+            var previousTotal = -1.0
             
             for ((row, sr) in sorted) {
                 if (sr.total != previousTotal) {
@@ -161,7 +161,7 @@ fun SubjectToppersTab(students: List<TabulationRow>, allSubjectsRaw: List<com.ab
                     countAtCurrentRank++
                 }
                 
-                if (currentRank > topN && toppers.isNotEmpty() && sr.total != toppers.last().breakdown.substringAfter("=").toIntOrNull()) break
+                if (currentRank > topN && toppers.isNotEmpty() && sr.total != toppers.last().breakdown.substringAfter("=").toDoubleOrNull()) break
 
                 val parts = mutableListOf<String>()
                 if (subject.hasMcq) parts.add((sr.mcq ?: 0).toString())
@@ -169,9 +169,9 @@ fun SubjectToppersTab(students: List<TabulationRow>, allSubjectsRaw: List<com.ab
                 if (subject.hasPractical) parts.add((sr.practical ?: 0).toString())
                 
                 val breakdown = if (parts.size > 1) {
-                    parts.joinToString("+") + "=${sr.total}"
+                    parts.joinToString("+") + "=${com.abutorab.teacher.hub.data.CalculationUtils.formatMark(sr.total)}"
                 } else {
-                    sr.total.toString()
+                    com.abutorab.teacher.hub.data.CalculationUtils.formatMark(sr.total)
                 }
 
                 toppers.add(SubjectTopper(

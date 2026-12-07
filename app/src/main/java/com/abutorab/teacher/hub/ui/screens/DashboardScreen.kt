@@ -48,14 +48,14 @@ fun DashboardScreen(viewModel: TeacherViewModel, onNavigateToMeritList: () -> Un
             sortedTotals[sortedTotals.size / 2].toDouble()
         }
     } else 0.0
-    val highestMark = if (evaluatedStudents.isNotEmpty()) evaluatedStudents.maxOf { it.totalMarks } else 0
+    val highestMark = if (evaluatedStudents.isNotEmpty()) evaluatedStudents.maxOf { it.totalMarks } else 0.0
     val classAvgGpa = if (evaluatedStudents.isNotEmpty()) evaluatedStudents.map { it.finalGpa }.average() else 0.0
 
     val grades = listOf("A+", "A", "A-", "B", "C", "D", "F")
     val gradeCounts = evaluatedStudents.groupingBy { it.finalGrade }.eachCount()
     val gradeDistribution = grades.associateWith { gradeCounts[it] ?: 0 }
 
-    val marksByRoll = evaluatedStudents.sortedBy { it.student.rollNumber }.map { Pair(it.student.rollNumber, it.totalMarks) }.take(50) // limit for UI
+    val marksByRoll = evaluatedStudents.sortedBy { it.student.rollNumber }.map { Pair(it.student.rollNumber, it.totalMarks.toInt()) }.take(50) // limit for UI
 
     val top10 = evaluatedStudents.sortedBy { it.meritPosition }.take(10)
     val bottom10 = evaluatedStudents.sortedByDescending { it.meritPosition }.take(10).reversed()
@@ -64,8 +64,8 @@ fun DashboardScreen(viewModel: TeacherViewModel, onNavigateToMeritList: () -> Un
         val subjectResults = evaluatedStudents.mapNotNull { it.results[subject.id] }.filter { (it.mcq != null || it.written != null || it.practical != null) }
         val avgScore = if (subjectResults.isNotEmpty()) subjectResults.map { it.total }.average() else 0.0
         val avgPercent = if (subject.maxMarks > 0) (avgScore / subject.maxMarks) * 100 else 0.0
-        val highest = if (subjectResults.isNotEmpty()) subjectResults.maxOf { it.total } else 0
-        val lowest = if (subjectResults.isNotEmpty()) subjectResults.minOf { it.total } else 0
+        val highest = if (subjectResults.isNotEmpty()) subjectResults.maxOf { it.total }.toInt() else 0
+        val lowest = if (subjectResults.isNotEmpty()) subjectResults.minOf { it.total }.toInt() else 0
         val passed = subjectResults.count { it.grade.point > 0.0 }
         val failed = subjectResults.count { it.grade.point == 0.0 }
         SubjectStatInfo(subject.id, subject.title, avgPercent, avgScore, highest, lowest, passed, failed)
@@ -106,7 +106,7 @@ fun DashboardScreen(viewModel: TeacherViewModel, onNavigateToMeritList: () -> Un
                         StatCard("Median Total", "%.1f".format(medianTotal), Modifier.weight(1f))
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                        StatCard("Highest Mark", highestMark.toString(), Modifier.weight(1f))
+                        StatCard("Highest Mark", com.abutorab.teacher.hub.data.CalculationUtils.formatMark(highestMark), Modifier.weight(1f))
                         StatCard("Class Avg GPA", "%.2f".format(classAvgGpa), Modifier.weight(1f))
                     }
                 }
@@ -318,7 +318,7 @@ private fun LeaderboardPreview(title: String, students: List<TabulationRow>, sho
                         Text(s.meritPosition.toString(), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, modifier = Modifier.width(40.dp))
                         Text(s.student.rollNumber.toString(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, modifier = Modifier.width(44.dp))
                         Text(s.student.name, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                        Text(s.totalMarks.toString(), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, modifier = Modifier.width(52.dp))
+                        Text(com.abutorab.teacher.hub.data.CalculationUtils.formatMark(s.totalMarks), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, modifier = Modifier.width(52.dp))
                         if (showFailedInstead) {
                             Text(s.failedSubjectCount.toString(), style = MaterialTheme.typography.bodySmall, color = if (s.failedSubjectCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center, modifier = Modifier.width(48.dp))
                         } else {

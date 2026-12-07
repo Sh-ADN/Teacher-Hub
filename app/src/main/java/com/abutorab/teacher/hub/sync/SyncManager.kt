@@ -15,6 +15,11 @@ sealed class SyncStatus {
     data class Error(val message: String) : SyncStatus()
 }
 
+private sealed interface SyncAction {
+    data class SetAction(val ref: com.google.firebase.firestore.DocumentReference, val data: Any) : SyncAction
+    data class DeleteAction(val ref: com.google.firebase.firestore.DocumentReference) : SyncAction
+}
+
 class SyncManager(private val repository: AppRepository) {
     private val firestore = FirebaseFirestore.getInstance()
 
@@ -48,27 +53,53 @@ class SyncManager(private val repository: AppRepository) {
             val subjects = repository.allSubjects.first()
             val marks = repository.allMarksGlobal.first()
 
-            val writeActions = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, Any>>()
+            val localStudentIds = students.map { "${it.year}_${it.rollNumber}" }.toSet()
+            val localSubjectIds = subjects.map { it.id }.toSet()
+            val localMarkIds = marks.map { "${it.year}_${it.term}_${it.rollNumber}_${it.subjectId}" }.toSet()
+
+            val cloudStudentsSnap = userDocRef.collection("students").get().await()
+            val cloudSubjectsSnap = userDocRef.collection("subjects").get().await()
+            val cloudMarksSnap = userDocRef.collection("marks").get().await()
+
+            val actions = mutableListOf<SyncAction>()
 
             students.forEach { student ->
                 val ref = userDocRef.collection("students").document("${student.year}_${student.rollNumber}")
-                writeActions.add(ref to student)
+                actions.add(SyncAction.SetAction(ref, student))
+            }
+            cloudStudentsSnap.documents.forEach { doc ->
+                if (doc.id !in localStudentIds) {
+                    actions.add(SyncAction.DeleteAction(doc.reference))
+                }
             }
 
             subjects.forEach { subject ->
                 val ref = userDocRef.collection("subjects").document(subject.id)
-                writeActions.add(ref to subject)
+                actions.add(SyncAction.SetAction(ref, subject))
+            }
+            cloudSubjectsSnap.documents.forEach { doc ->
+                if (doc.id !in localSubjectIds) {
+                    actions.add(SyncAction.DeleteAction(doc.reference))
+                }
             }
 
             marks.forEach { mark ->
                 val ref = userDocRef.collection("marks").document("${mark.year}_${mark.term}_${mark.rollNumber}_${mark.subjectId}")
-                writeActions.add(ref to mark)
+                actions.add(SyncAction.SetAction(ref, mark))
+            }
+            cloudMarksSnap.documents.forEach { doc ->
+                if (doc.id !in localMarkIds) {
+                    actions.add(SyncAction.DeleteAction(doc.reference))
+                }
             }
 
-            for (chunk in writeActions.chunked(400)) {
+            for (chunk in actions.chunked(400)) {
                 val batch = firestore.batch()
-                for ((ref, data) in chunk) {
-                    batch.set(ref, data)
+                for (action in chunk) {
+                    when (action) {
+                        is SyncAction.SetAction -> batch.set(action.ref, action.data)
+                        is SyncAction.DeleteAction -> batch.delete(action.ref)
+                    }
                 }
                 batch.commit().await()
             }

@@ -8,12 +8,13 @@ data class SubjectResult(
     val subject: SubjectEntity,
     val mcq: Int?,
     val written: Int?,
-    val practical: Int?
+    val practical: Int?,
+    val exactTotal: Double? = null
 ) {
     val subjectId: String get() = subject.id
-    val total: Int get() = (mcq ?: 0) + (written ?: 0) + (practical ?: 0)
+    val total: Double get() = exactTotal ?: ((mcq ?: 0) + (written ?: 0) + (practical ?: 0)).toDouble()
     val grade: Grade get() = calculateGrade(total, subject.maxMarks, subject.passMarks)
-    val isEntered: Boolean get() = mcq != null || written != null || practical != null
+    val isEntered: Boolean get() = mcq != null || written != null || practical != null || exactTotal != null
 }
 
 data class StudentWithMark(
@@ -34,7 +35,7 @@ data class MarksheetData(
     val totalMcq: Int,
     val totalWritten: Int,
     val totalPractical: Int,
-    val grandTotal: Int,
+    val grandTotal: Double,
     val gpa: Double,
     val grade: String
 )
@@ -42,7 +43,7 @@ data class MarksheetData(
 data class TabulationRow(
     val student: StudentEntity,
     val results: Map<String, SubjectResult>, // Key is SubjectEntity.id
-    val totalMarks: Int,
+    val totalMarks: Double,
     val finalGpa: Double,
     val finalGrade: String,
     val failedSubjectCount: Int = 0,
@@ -57,7 +58,7 @@ data class TabulationRow(
                     rollNumber = student.rollNumber,
                     subjectId = res.subject.id,
                     mcq = res.mcq,
-                    written = res.written,
+                    written = res.written ?: res.exactTotal?.toInt(),
                     practical = res.practical
                 )
             } else {

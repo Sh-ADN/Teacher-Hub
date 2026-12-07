@@ -196,7 +196,7 @@ fun MarksheetCard(row: TabulationRow, allSubjects: List<SubjectEntity>, termText
                 Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(12.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    SummaryStat("Total", row.totalMarks.toString(), localize = true)
+                    SummaryStat("Total", com.abutorab.teacher.hub.data.CalculationUtils.formatMark(row.totalMarks), localize = true)
                     val isNoMarks = row.finalGrade == "-"
                     SummaryStat("GPA", if (isNoMarks) "-" else row.finalGpa.toString(), localize = false)
                     SummaryStat(
@@ -248,7 +248,7 @@ fun MarksheetCard(row: TabulationRow, allSubjects: List<SubjectEntity>, termText
                             LedgerValueCell(sr?.written?.toString() ?: "-", Modifier.width(42.dp))
                             LedgerValueCell(sr?.practical?.toString() ?: "-", Modifier.width(42.dp))
                             LedgerValueCell(
-                                if (!isEntered) "-" else "${sr.total}",
+                                if (!isEntered) "-" else com.abutorab.teacher.hub.data.CalculationUtils.formatMark(sr.total),
                                 Modifier.width(46.dp),
                                 color = if (isFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                                 bold = isEntered
@@ -280,7 +280,7 @@ fun MarksheetCard(row: TabulationRow, allSubjects: List<SubjectEntity>, termText
                         LedgerValueCell("", Modifier.width(42.dp))
                         LedgerValueCell("", Modifier.width(42.dp))
                         LedgerValueCell("", Modifier.width(42.dp))
-                        LedgerValueCell("${row.totalMarks}", Modifier.width(46.dp), bold = true)
+                        LedgerValueCell(com.abutorab.teacher.hub.data.CalculationUtils.formatMark(row.totalMarks), Modifier.width(46.dp), bold = true)
                         LedgerValueCell("", Modifier.width(44.dp))
                     }
                     Spacer(Modifier.height(8.dp))

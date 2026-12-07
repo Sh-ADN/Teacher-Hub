@@ -184,7 +184,7 @@ fun TabulationScreen(viewModel: TeacherViewModel, onNavigateToMarksheet: (Int) -
                                     DataCell(text, width, color = cellColor)
                                 }
                             }
-                            DataCell(rowData.totalMarks.toString(), 64.dp)
+                            DataCell(com.abutorab.teacher.hub.data.CalculationUtils.formatMark(rowData.totalMarks), 64.dp)
                             val isNoMarks = rowData.finalGrade == "-"
                             DataCell(if (isNoMarks) "-" else rowData.finalGpa.toString(), 56.dp, color = MaterialTheme.colorScheme.tertiary, localize = false)
                             DataCell(
