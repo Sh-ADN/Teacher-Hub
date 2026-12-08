@@ -366,3 +366,74 @@ test("Updating legacy cloud documents with extra fields succeeds when replaced w
   );
 });
 
+test("Overwriting legacy documents missing immutable properties or deleting old cloud records succeeds", async () => {
+  // Documents without rollNumber/year or subject id or mark term
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection(`users/${ALICE_UID}/students`).doc("2026_88").set({
+      name: "Old Student No Year Or Roll",
+    });
+    await db.collection(`users/${ALICE_UID}/subjects`).doc("188").set({
+      title: "Old Subject No ID",
+      maxMarks: 100,
+      passMarks: 33,
+      hasMcq: false,
+      maxMcq: 0,
+      hasWritten: true,
+      maxWritten: 100,
+      hasPractical: false,
+      maxPractical: 0,
+    });
+    await db.collection(`users/${ALICE_UID}/marks`).doc("2026_ARDHOBARSHIK_88_188").set({
+      written: 65,
+    });
+    await db.collection(`users/${ALICE_UID}/marks`).doc("2026_ARDHOBARSHIK_88_OLD").set({
+      written: 40,
+    });
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+
+  // Overwriting with valid documents
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/students`).doc("2026_88").set({
+      rollNumber: 88,
+      name: "Updated Student 88",
+      year: 2026,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/subjects`).doc("188").set({
+      id: "188",
+      title: "Updated Subject 188",
+      maxMarks: 100,
+      passMarks: 33,
+      hasMcq: false,
+      maxMcq: 0,
+      hasWritten: true,
+      maxWritten: 100,
+      hasPractical: false,
+      maxPractical: 0,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/marks`).doc("2026_ARDHOBARSHIK_88_188").set({
+      rollNumber: 88,
+      subjectId: "188",
+      mcq: null,
+      written: 65,
+      practical: null,
+      year: 2026,
+      term: "ARDHOBARSHIK",
+    })
+  );
+
+  // Deleting missing cloud document during deleteMissingFromCloud
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/marks`).doc("2026_ARDHOBARSHIK_88_OLD").delete()
+  );
+});
+
+

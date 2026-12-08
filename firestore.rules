@@ -77,8 +77,8 @@ service cloud.firestore {
                          incoming().keys().hasAll(['rollNumber', 'name', 'year']) &&
                          incoming().keys().hasOnly(['rollNumber', 'name', 'year']) &&
                          isValidStudent(incoming()) &&
-                         incoming().rollNumber == existing().rollNumber &&
-                         incoming().year == existing().year;
+                         (!('rollNumber' in existing()) || incoming().rollNumber == existing().rollNumber) &&
+                         (!('year' in existing()) || incoming().year == existing().year);
         allow delete: if isOwner(userId) && isValidId(studentId);
       }
 
@@ -111,7 +111,7 @@ service cloud.firestore {
                            'hasPractical', 'maxPractical'
                          ]) &&
                          isValidSubject(incoming(), subjectId) &&
-                         incoming().id == existing().id;
+                         (!('id' in existing()) || incoming().id == existing().id);
         allow delete: if isOwner(userId) && isValidId(subjectId);
       }
 
@@ -134,10 +134,10 @@ service cloud.firestore {
                            'practical', 'year', 'term'
                          ]) &&
                          isValidMark(incoming()) &&
-                         incoming().rollNumber == existing().rollNumber &&
-                         incoming().subjectId == existing().subjectId &&
-                         incoming().year == existing().year &&
-                         incoming().term == existing().term;
+                         (!('rollNumber' in existing()) || incoming().rollNumber == existing().rollNumber) &&
+                         (!('subjectId' in existing()) || incoming().subjectId == existing().subjectId) &&
+                         (!('year' in existing()) || incoming().year == existing().year) &&
+                         (!('term' in existing()) || incoming().term == existing().term);
         allow delete: if isOwner(userId) && isValidId(markId);
       }
     }
