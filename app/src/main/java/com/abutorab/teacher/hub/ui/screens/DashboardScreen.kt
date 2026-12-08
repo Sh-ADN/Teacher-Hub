@@ -69,7 +69,7 @@ fun DashboardScreen(viewModel: TeacherViewModel, onNavigateToMeritList: () -> Un
     }
 
     val marksByRoll = remember(evaluatedStudents) {
-        evaluatedStudents.sortedBy { it.student.rollNumber }.map { Pair(it.student.rollNumber, it.totalMarks.toInt()) }.take(50)
+        evaluatedStudents.sortedBy { it.student.rollNumber }.map { Pair(it.student.rollNumber, it.totalMarks.toFloat()) }
     }
 
     val top10 = remember(tabulationData, allSubjectsRaw) {
@@ -248,10 +248,10 @@ private fun GradeBarChart(distribution: Map<String, Int>, barColor: Color) {
 }
 
 @Composable
-private fun MarksLineChart(data: List<Pair<Int, Int>>, lineColor: Color) {
+private fun MarksLineChart(data: List<Pair<Int, Float>>, lineColor: Color) {
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
     if (data.isEmpty()) return
-    val maxTotal = (data.maxOfOrNull { it.second } ?: 1).coerceAtLeast(1)
+    val maxTotal = (data.maxOfOrNull { it.second } ?: 1f).coerceAtLeast(1f)
 
     val itemWidth = 36.dp
     val totalWidth = itemWidth * data.size
@@ -268,7 +268,7 @@ private fun MarksLineChart(data: List<Pair<Int, Int>>, lineColor: Color) {
                 val stepX = if (data.size > 1) size.width / (data.size - 1) else 0f
                 val points = data.mapIndexed { index, (_, total) ->
                     val x = index * stepX
-                    val y = size.height - (total.toFloat() / maxTotal.toFloat()) * size.height
+                    val y = size.height - (total / maxTotal) * size.height
                     Offset(x, y)
                 }
                 for (i in 0 until points.size - 1) {

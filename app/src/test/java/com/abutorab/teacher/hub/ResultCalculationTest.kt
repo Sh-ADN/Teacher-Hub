@@ -283,4 +283,25 @@ class ResultCalculationTest {
         assertEquals("F", calculateGrade(16.5, 50, passMarks = 17).letter)
         assertEquals(0.0, calculateGrade(16.5, 50, passMarks = 17).point, 0.01)
     }
+
+    @Test
+    fun testCombinedBanglaGrading() {
+        val combinedMax = 100 + 50
+        val combinedPass = 33 + 17
+
+        // 65 + 40 = 105 / 150 -> 70% -> A (4.0)
+        val passGrade = calculateGrade(65.0 + 40.0, combinedMax, passMarks = combinedPass)
+        assertEquals("A", passGrade.letter)
+        assertEquals(4.0, passGrade.point, 0.01)
+
+        // 32 + 17 = 49 / 150 < 50 passMarks -> F (0.0)
+        val failGrade = calculateGrade(32.0 + 17.0, combinedMax, passMarks = combinedPass)
+        assertEquals("F", failGrade.letter)
+        assertEquals(0.0, failGrade.point, 0.01)
+
+        // 33 + 17 = 50 / 150 == 50 passMarks (33.33%) -> D (1.0)
+        val boundaryPass = calculateGrade(33.0 + 17.0, combinedMax, passMarks = combinedPass)
+        assertEquals("D", boundaryPass.letter)
+        assertEquals(1.0, boundaryPass.point, 0.01)
+    }
 }

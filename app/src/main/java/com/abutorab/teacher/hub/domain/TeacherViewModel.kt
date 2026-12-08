@@ -356,31 +356,11 @@ class TeacherViewModel(
     }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    val allMarks = combine(_selectedYearInt, _selectedTerm, _ardhoPercent, ardhoMarks, barshikMarks) { year, term, ardhoPct, ardhoList, barshikList ->
-        Triple(Triple(year, term, ardhoPct), ardhoList, barshikList)
-    }.flatMapLatest { (triple, ardhoList, barshikList) ->
-        val (year, term, ardhoPct) = triple
+    val allMarks = combine(_selectedTerm, ardhoMarks, barshikMarks) { term, ardhoList, barshikList ->
+        Triple(term, ardhoList, barshikList)
+    }.flatMapLatest { (term, ardhoList, barshikList) ->
         if (term == "SOMONNITO") {
-            combine(allStudents, allSubjects) { students, subjectsList ->
-                val combinedMarks = mutableListOf<MarkEntity>()
-                for (student in students) {
-                    for (subj in subjectsList) {
-                        val computed = CalculationUtils.getSomonnitoMarks(
-                            year = year,
-                            rollNumber = student.rollNumber,
-                            subjectId = subj.id,
-                            ardhoPercent = ardhoPct,
-                            ardhoMarks = ardhoList,
-                            barshikMarks = barshikList,
-                            subject = subj
-                        )
-                        if (computed != null) {
-                            combinedMarks.add(computed)
-                        }
-                    }
-                }
-                combinedMarks
-            }
+            flowOf(emptyList())
         } else if (term == "ARDHOBARSHIK") {
             flowOf(ardhoList)
         } else {

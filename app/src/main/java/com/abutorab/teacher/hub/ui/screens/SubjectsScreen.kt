@@ -205,7 +205,7 @@ fun SubjectsScreen(viewModel: TeacherViewModel) {
             onDismissRequest = { showFullWrittenConfirm = false },
             title = { Text("Set All Full Written") },
             text = {
-                Text("Update all existing subjects to Full Written only (ICT and English 2nd Paper will be set to 50 marks, and all other subjects to 100 marks, with MCQ and Practical disabled) and sync subjects to the cloud?")
+                Text("Update all existing subjects to Full Written only (ICT, Bangla 2nd Paper, and English 2nd Paper will be set to 50 marks, and all other subjects to 100 marks, with MCQ and Practical disabled) and sync subjects to the cloud?")
             },
             confirmButton = {
                 TextButton(
