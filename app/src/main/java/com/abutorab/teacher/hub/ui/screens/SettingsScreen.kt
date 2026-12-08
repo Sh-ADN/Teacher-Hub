@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -18,6 +19,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.abutorab.teacher.hub.domain.TeacherViewModel
@@ -39,7 +43,6 @@ fun SettingsScreen(
     val teacherName by viewModel.teacherName.collectAsStateWithLifecycle()
     val schoolName by viewModel.schoolName.collectAsStateWithLifecycle()
     val userEmail by viewModel.userEmail.collectAsStateWithLifecycle()
-    val showSyncConflictDialog by viewModel.showSyncConflictDialog.collectAsStateWithLifecycle()
     val showDifferentAccountDialog by viewModel.showDifferentAccountDialog.collectAsStateWithLifecycle()
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
     
@@ -49,6 +52,7 @@ fun SettingsScreen(
     var showProfileDialog by remember { mutableStateOf(false) }
     var showResetSubjectsDialog by remember { mutableStateOf(false) }
     var showSignOutDialog by remember { mutableStateOf(false) }
+    var showEmailAuthDialog by remember { mutableStateOf(false) }
 
     val animatedSurfaceVariant by animateColorAsState(targetValue = MaterialTheme.colorScheme.surfaceVariant, animationSpec = tween(300))
     val animatedOnSurfaceVariant by animateColorAsState(targetValue = MaterialTheme.colorScheme.onSurfaceVariant, animationSpec = tween(300))
@@ -188,14 +192,27 @@ fun SettingsScreen(
                         Text("Sync Now")
                     }
                 } else {
-                    Button(
-                        onClick = { viewModel.signInWithGoogle(context) },
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Sign In with Google")
+                        Button(
+                            onClick = { viewModel.signInWithGoogle(context) },
+                            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Sign In with Google")
+                        }
+                        OutlinedButton(
+                            onClick = { showEmailAuthDialog = true },
+                            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Sign In with Email & Password")
+                        }
                     }
                 }
             }
@@ -489,19 +506,122 @@ fun SettingsScreen(
         )
     }
 
-    if (showSyncConflictDialog) {
+    if (showEmailAuthDialog) {
+        var isSignUpMode by remember { mutableStateOf(false) }
+        var emailInput by remember { mutableStateOf("") }
+        var passwordInput by remember { mutableStateOf("") }
+        var nameInput by remember { mutableStateOf("") }
+        var passwordVisible by remember { mutableStateOf(false) }
+        var errorMessage by remember { mutableStateOf<String?>(null) }
+
         AlertDialog(
-            onDismissRequest = { viewModel.dismissSyncConflict() },
-            title = { Text("Sync Conflict Detected") },
-            text = { Text("You have local data on this device, but there is also existing data backed up on the cloud. Which data do you want to keep?") },
+            onDismissRequest = { showEmailAuthDialog = false },
+            icon = { Icon(Icons.Default.Email, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text(if (isSignUpMode) "Create Teacher Account" else "Sign In with Email") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = !isSignUpMode,
+                            onClick = {
+                                isSignUpMode = false
+                                errorMessage = null
+                            },
+                            label = { Text("Log In") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = isSignUpMode,
+                            onClick = {
+                                isSignUpMode = true
+                                errorMessage = null
+                            },
+                            label = { Text("Create Account") },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    if (isSignUpMode) {
+                        OutlinedTextField(
+                            value = nameInput,
+                            onValueChange = { nameInput = it; errorMessage = null },
+                            label = { Text("Teacher Name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = emailInput,
+                        onValueChange = { emailInput = it; errorMessage = null },
+                        label = { Text("Email Address") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = passwordInput,
+                        onValueChange = { passwordInput = it; errorMessage = null },
+                        label = { Text("Password") },
+                        singleLine = true,
+                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                Icon(
+                                    imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (passwordVisible) "Hide password" else "Show password"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (errorMessage != null) {
+                        Text(
+                            text = errorMessage!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
             confirmButton = {
-                Button(onClick = { viewModel.resolveSyncConflict(keepLocal = true) }) {
-                    Text("Keep Local Data")
+                Button(
+                    onClick = {
+                        val trimmedEmail = emailInput.trim()
+                        val trimmedName = nameInput.trim()
+                        when {
+                            isSignUpMode && trimmedName.isBlank() -> {
+                                errorMessage = "Please enter your name."
+                            }
+                            !android.util.Patterns.EMAIL_ADDRESS.matcher(trimmedEmail).matches() -> {
+                                errorMessage = "Please enter a valid email address."
+                            }
+                            passwordInput.length < 6 -> {
+                                errorMessage = "Password must be at least 6 characters."
+                            }
+                            else -> {
+                                if (isSignUpMode) {
+                                    viewModel.signUpWithEmail(trimmedEmail, passwordInput, trimmedName, context)
+                                } else {
+                                    viewModel.signInWithEmail(trimmedEmail, passwordInput, context)
+                                }
+                                showEmailAuthDialog = false
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (isSignUpMode) "Create Account" else "Sign In")
                 }
             },
             dismissButton = {
-                OutlinedButton(onClick = { viewModel.resolveSyncConflict(keepLocal = false) }) {
-                    Text("Pull Cloud Data")
+                TextButton(onClick = { showEmailAuthDialog = false }) {
+                    Text("Cancel")
                 }
             }
         )
@@ -556,9 +676,9 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { viewModel.cancelSwitchAccount(context) },
             icon = { Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-            title = { Text("Switch Google Account?") },
+            title = { Text("Switch Account?") },
             text = {
-                Text("Local offline records on this device belong to a previous Google account. Switching to $newEmail will clear this device's local data before syncing.")
+                Text("Local offline records on this device belong to a previous account. Switching to $newEmail will clear this device's local data before syncing.")
             },
             confirmButton = {
                 Button(

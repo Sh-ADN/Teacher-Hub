@@ -45,6 +45,87 @@ class SyncManager(private val repository: AppRepository) {
         return repository.getStudentCountGlobal() > 0
     }
 
+    suspend fun autoMergeWithCloud(uid: String): Result<Unit> {
+        return try {
+            val userDocRef = firestore.collection("users").document(uid)
+
+            // 1. Fetch current cloud snapshots
+            val cloudStudentsSnap = userDocRef.collection("students").get().await()
+            val cloudSubjectsSnap = userDocRef.collection("subjects").get().await()
+            val cloudMarksSnap = userDocRef.collection("marks").get().await()
+
+            val cloudStudents = cloudStudentsSnap.documents.mapNotNull { it.toObject(StudentEntity::class.java) }
+            val cloudSubjects = cloudSubjectsSnap.documents.mapNotNull { it.toObject(SubjectEntity::class.java) }
+            val cloudMarks = cloudMarksSnap.documents.mapNotNull { it.toObject(MarkEntity::class.java) }
+
+            // 2. Fetch current local data
+            val localStudents = repository.allStudentsGlobal.first()
+            val localSubjects = repository.allSubjects.first()
+            val localMarks = repository.allMarksGlobal.first()
+
+            // 3. Merge Students: union keyed by (rollNumber, year). Local takes precedence.
+            val mergedStudentsMap = linkedMapOf<Pair<Int, Int>, StudentEntity>()
+            cloudStudents.forEach { s -> mergedStudentsMap[s.rollNumber to s.year] = s }
+            localStudents.forEach { s -> mergedStudentsMap[s.rollNumber to s.year] = s }
+            val mergedStudents = mergedStudentsMap.values.toList()
+
+            // 4. Merge Subjects: union keyed by id. Local takes precedence.
+            val mergedSubjectsMap = linkedMapOf<String, SubjectEntity>()
+            cloudSubjects.forEach { s -> mergedSubjectsMap[s.id] = s }
+            localSubjects.forEach { s -> mergedSubjectsMap[s.id] = s }
+            val mergedSubjects = mergedSubjectsMap.values.toList()
+
+            // 5. Merge Marks: union keyed by (rollNumber, subjectId, year, term). Local takes precedence.
+            val validStudentKeys = mergedStudents.map { it.rollNumber to it.year }.toSet()
+            val mergedMarksMap = linkedMapOf<String, MarkEntity>()
+            cloudMarks.filter { (it.rollNumber to it.year) in validStudentKeys }.forEach { m ->
+                val key = "${m.year}_${m.term}_${m.rollNumber}_${m.subjectId}"
+                mergedMarksMap[key] = m
+            }
+            localMarks.filter { (it.rollNumber to it.year) in validStudentKeys }.forEach { m ->
+                val key = "${m.year}_${m.term}_${m.rollNumber}_${m.subjectId}"
+                mergedMarksMap[key] = m
+            }
+            val mergedMarks = mergedMarksMap.values.toList()
+
+            // 6. Update local Room database with the merged state
+            if (mergedStudents.isNotEmpty() || mergedSubjects.isNotEmpty() || mergedMarks.isNotEmpty()) {
+                repository.replaceAllData(mergedSubjects, mergedStudents, mergedMarks)
+            }
+
+            // 7. Push merged union state to Firestore (safe set operations)
+            val actions = mutableListOf<SyncAction>()
+            mergedStudents.forEach { student ->
+                val ref = userDocRef.collection("students").document("${student.year}_${student.rollNumber}")
+                actions.add(SyncAction.SetAction(ref, student))
+            }
+            mergedSubjects.forEach { subject ->
+                val ref = userDocRef.collection("subjects").document(subject.id)
+                actions.add(SyncAction.SetAction(ref, subject))
+            }
+            mergedMarks.forEach { mark ->
+                val ref = userDocRef.collection("marks").document("${mark.year}_${mark.term}_${mark.rollNumber}_${mark.subjectId}")
+                actions.add(SyncAction.SetAction(ref, mark))
+            }
+
+            for (chunk in actions.chunked(400)) {
+                val batch = firestore.batch()
+                for (action in chunk) {
+                    when (action) {
+                        is SyncAction.SetAction -> batch.set(action.ref, action.data)
+                        is SyncAction.DeleteAction -> batch.delete(action.ref)
+                    }
+                }
+                batch.commit().await()
+            }
+
+            Result.success(Unit)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            Result.failure(e)
+        }
+    }
+
     suspend fun pushAllToCloud(uid: String, deleteMissingFromCloud: Boolean = false): Result<Unit> {
         return try {
             val userDocRef = firestore.collection("users").document(uid)
