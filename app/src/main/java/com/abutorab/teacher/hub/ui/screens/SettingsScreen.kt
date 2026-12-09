@@ -46,7 +46,7 @@ fun SettingsScreen(
     val userEmail by viewModel.userEmail.collectAsStateWithLifecycle()
     val showDifferentAccountDialog by viewModel.showDifferentAccountDialog.collectAsStateWithLifecycle()
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
-    val hasUnsyncedChanges by viewModel.hasUnsyncedChanges.collectAsStateWithLifecycle()
+    val hasFailedPush by viewModel.hasFailedPush.collectAsStateWithLifecycle()
     val wipeCheckState by viewModel.wipeCheckState.collectAsStateWithLifecycle()
     
     val uriHandler = LocalUriHandler.current
@@ -155,7 +155,7 @@ fun SettingsScreen(
                         }
                     }
                     is SyncStatus.Synced -> {
-                        if (hasUnsyncedChanges && isLoggedIn) {
+                        if (hasFailedPush && isLoggedIn) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -185,7 +185,7 @@ fun SettingsScreen(
                     }
                     is SyncStatus.Idle -> {
                         if (isLoggedIn) {
-                            if (hasUnsyncedChanges) {
+                            if (hasFailedPush) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,

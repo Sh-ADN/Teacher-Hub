@@ -70,16 +70,23 @@ class TeacherViewModel(
 
     private val syncMutex = Mutex()
 
+    private val _hasFailedPush = MutableStateFlow(userPrefs.getBoolean("has_failed_push", false))
+    val hasFailedPush: StateFlow<Boolean> = _hasFailedPush.asStateFlow()
+
     private val _hasUnsyncedChanges = MutableStateFlow(userPrefs.getBoolean("has_unsynced_changes", false))
     val hasUnsyncedChanges: StateFlow<Boolean> = _hasUnsyncedChanges.asStateFlow()
 
+    private val _pendingPushCount = MutableStateFlow(0)
+    val pendingPushCount: StateFlow<Int> = _pendingPushCount.asStateFlow()
+
     private val _syncStatus = MutableStateFlow<SyncStatus>(
         run {
+            val hasFailed = userPrefs.getBoolean("has_failed_push", false)
             val hasUnsynced = userPrefs.getBoolean("has_unsynced_changes", false)
             val lastSync = userPrefs.getLong("last_synced_at", 0L)
             val lastChangeCount = userPrefs.getInt("last_sync_change_count", -1)
             when {
-                hasUnsynced -> SyncStatus.Idle
+                hasFailed || hasUnsynced -> SyncStatus.Idle
                 lastSync > 0 -> SyncStatus.Synced(lastSync, if (lastChangeCount >= 0) lastChangeCount else null)
                 else -> SyncStatus.Idle
             }
@@ -96,9 +103,22 @@ class TeacherViewModel(
             val editor = userPrefs.edit().putLong("last_synced_at", status.timestamp)
             if (status.changeCount != null) {
                 editor.putInt("last_sync_change_count", status.changeCount)
+            } else {
+                editor.remove("last_sync_change_count")
             }
             editor.apply()
         }
+    }
+
+    private fun markFailedPush() {
+        userPrefs.edit().putBoolean("has_failed_push", true).apply()
+        _hasFailedPush.value = true
+    }
+
+    // Cleared in one place only: after a full successful autoMergeWithCloud
+    private fun clearFailedPush() {
+        userPrefs.edit().putBoolean("has_failed_push", false).apply()
+        _hasFailedPush.value = false
     }
 
     private fun markUnsyncedChanges() {
@@ -109,7 +129,6 @@ class TeacherViewModel(
         }
     }
 
-    // Cleared in one place only: after a full successful autoMergeWithCloud
     private fun clearUnsyncedChanges() {
         userPrefs.edit().putBoolean("has_unsynced_changes", false).apply()
         _hasUnsyncedChanges.value = false
@@ -127,7 +146,7 @@ class TeacherViewModel(
         syncMutex.withLock {
             updateSyncStatus(SyncStatus.Syncing)
             val result = try {
-                withTimeout(30_000L) {
+                withTimeout(180_000L) {
                     syncManager.autoMergeWithCloud(uid)
                 }
             } catch (e: TimeoutCancellationException) {
@@ -141,6 +160,7 @@ class TeacherViewModel(
                 onSuccess = { changeCount ->
                     val now = System.currentTimeMillis()
                     userPrefs.edit().putLong("last_full_sync_time", now).apply()
+                    clearFailedPush()
                     clearUnsyncedChanges()
                     updateSyncStatus(SyncStatus.Synced(now, changeCount))
                 },
@@ -151,20 +171,44 @@ class TeacherViewModel(
             result.map { }
         }
 
+    private suspend fun runSinglePush(
+        failureFallback: String,
+        pushAction: suspend () -> Result<Unit>
+    ) {
+        _pendingPushCount.update { it + 1 }
+        var decremented = false
+        try {
+            val previousStatus = _syncStatus.value
+            val result = pushAction()
+            decremented = true
+            val remaining = _pendingPushCount.updateAndGet { (it - 1).coerceAtLeast(0) }
+            handlePartialPushResult(result, previousStatus, failureFallback, remaining)
+        } finally {
+            if (!decremented) {
+                _pendingPushCount.update { (it - 1).coerceAtLeast(0) }
+            }
+        }
+    }
+
     private fun handlePartialPushResult(
         result: Result<Unit>,
         previousStatus: SyncStatus,
-        failureFallback: String
+        failureFallback: String,
+        remainingPendingPushes: Int
     ) {
         result.fold(
             onSuccess = {
-                if (previousStatus is SyncStatus.Error) {
+                if (remainingPendingPushes == 0 && !_hasFailedPush.value) {
+                    clearUnsyncedChanges()
+                    updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis()))
+                } else if (previousStatus is SyncStatus.Error) {
                     updateSyncStatus(previousStatus)
                 } else if (_syncStatus.value is SyncStatus.Syncing || _syncStatus.value is SyncStatus.Offline || _syncStatus.value is SyncStatus.Synced) {
                     updateSyncStatus(SyncStatus.Idle)
                 }
             },
             onFailure = { e ->
+                markFailedPush()
                 markUnsyncedChanges()
                 updateSyncStatus(failureStatusFromError(e, failureFallback))
             }
@@ -212,7 +256,7 @@ class TeacherViewModel(
         val isDifferentAccount = lastUid != null && lastUid != uid
         val hasLocal = syncManager.hasLocalData()
 
-        if (isDifferentAccount && (hasLocal || _hasUnsyncedChanges.value)) {
+        if (isDifferentAccount && (hasLocal || _hasUnsyncedChanges.value || _hasFailedPush.value)) {
             updateSyncStatus(SyncStatus.Idle)
             _showDifferentAccountDialog.value = email
             return
@@ -253,7 +297,7 @@ class TeacherViewModel(
                     val lastSync = userPrefs.getLong("last_synced_at", 0L)
                     val lastChangeCount = userPrefs.getInt("last_sync_change_count", -1)
                     _syncStatus.value = when {
-                        _hasUnsyncedChanges.value -> SyncStatus.Idle
+                        _hasFailedPush.value || _hasUnsyncedChanges.value -> SyncStatus.Idle
                         lastSync > 0 -> SyncStatus.Synced(lastSync, if (lastChangeCount >= 0) lastChangeCount else null)
                         else -> SyncStatus.Idle
                     }
@@ -304,7 +348,7 @@ class TeacherViewModel(
     }
 
     private suspend fun wipeLocalDataWhenEmptyAndSynced() {
-        if (!syncManager.hasLocalData() && !_hasUnsyncedChanges.value) {
+        if (!syncManager.hasLocalData() && !_hasUnsyncedChanges.value && !_hasFailedPush.value) {
             repository.clearAllDataGlobal()
             repository.ensurePredefinedSubjectsExist()
         }
@@ -319,7 +363,7 @@ class TeacherViewModel(
             } else {
                 false
             }
-            if (!uploadOk || _hasUnsyncedChanges.value) {
+            if (!uploadOk || _hasUnsyncedChanges.value || _hasFailedPush.value) {
                 _wipeCheckState.value = WipeCheckState.BlockedUnsynced(
                     "Some changes are not uploaded yet. Connect to the internet, tap Sync Now, then try again."
                 )
@@ -347,10 +391,10 @@ class TeacherViewModel(
                 runFullSync(user.uid, "Upload failed").isSuccess
             } else {
                 // Local records belong to a previous account; only proceed if already fully synced
-                !_hasUnsyncedChanges.value
+                !_hasUnsyncedChanges.value && !_hasFailedPush.value
             }
 
-            if (!uploadOk || _hasUnsyncedChanges.value) {
+            if (!uploadOk || _hasUnsyncedChanges.value || _hasFailedPush.value) {
                 _wipeCheckState.value = WipeCheckState.BlockedUnsynced(
                     "Some changes are not uploaded yet. Connect to the internet, tap Sync Now, then try again."
                 )
@@ -369,7 +413,7 @@ class TeacherViewModel(
     fun confirmVerifiedWipe(context: Context) {
         val ready = _wipeCheckState.value as? WipeCheckState.ReadyToConfirm ?: return
         viewModelScope.launch {
-            if (_hasUnsyncedChanges.value) {
+            if (_hasUnsyncedChanges.value || _hasFailedPush.value) {
                 _wipeCheckState.value = WipeCheckState.BlockedUnsynced(
                     "Some changes are not uploaded yet. Connect to the internet, tap Sync Now, then try again."
                 )
@@ -583,7 +627,7 @@ class TeacherViewModel(
                 val isDifferent = lastUid != null && lastUid != uid
                 val hasLocal = syncManager.hasLocalData()
 
-                if (isDifferent && (hasLocal || _hasUnsyncedChanges.value)) {
+                if (isDifferent && (hasLocal || _hasUnsyncedChanges.value || _hasFailedPush.value)) {
                     _showDifferentAccountDialog.value = currentUser.email ?: ""
                     updateSyncStatus(SyncStatus.Idle)
                 } else {
@@ -640,9 +684,9 @@ class TeacherViewModel(
             }
             authManager.getCurrentUser()?.uid?.let { uid ->
                 markUnsyncedChanges()
-                val previousStatus = _syncStatus.value
-                val result = syncManager.pushSingleChange(uid, "students", "${student.year}_${student.rollNumber}", student)
-                handlePartialPushResult(result, previousStatus, "Failed to sync student")
+                runSinglePush("Failed to sync student") {
+                    syncManager.pushSingleChange(uid, "students", "${student.year}_${student.rollNumber}", student)
+                }
             }
         }
     }
@@ -677,10 +721,9 @@ class TeacherViewModel(
                 }
                 authManager.getCurrentUser()?.uid?.let { uid ->
                     markUnsyncedChanges()
-                    val previousStatus = _syncStatus.value
-                    updateSyncStatus(SyncStatus.Syncing)
-                    val result = syncManager.pushStudentsOnly(uid, studentsToImport)
-                    handlePartialPushResult(result, previousStatus, "CSV import sync failed")
+                    runSinglePush("CSV import sync failed") {
+                        syncManager.pushStudentsOnly(uid, studentsToImport)
+                    }
                 }
             }
         }
@@ -694,14 +737,14 @@ class TeacherViewModel(
             }
             authManager.getCurrentUser()?.uid?.let { uid ->
                 markUnsyncedChanges()
-                val previousStatus = _syncStatus.value
-                val result = syncManager.pushSingleChange(
-                    uid,
-                    "students",
-                    "${updatedStudent.year}_${updatedStudent.rollNumber}",
-                    updatedStudent
-                )
-                handlePartialPushResult(result, previousStatus, "Failed to sync student update")
+                runSinglePush("Failed to sync student update") {
+                    syncManager.pushSingleChange(
+                        uid,
+                        "students",
+                        "${updatedStudent.year}_${updatedStudent.rollNumber}",
+                        updatedStudent
+                    )
+                }
             }
         }
     }
@@ -714,9 +757,9 @@ class TeacherViewModel(
             }
             authManager.getCurrentUser()?.uid?.let { uid ->
                 markUnsyncedChanges()
-                val previousStatus = _syncStatus.value
-                val result = syncManager.deleteStudentAndMarks(uid, student.year, student.rollNumber, now)
-                handlePartialPushResult(result, previousStatus, "Failed to sync student deletion")
+                runSinglePush("Failed to sync student deletion") {
+                    syncManager.deleteStudentAndMarks(uid, student.year, student.rollNumber, now)
+                }
             }
         }
     }
@@ -752,9 +795,9 @@ class TeacherViewModel(
             }
             authManager.getCurrentUser()?.uid?.let { uid ->
                 markUnsyncedChanges()
-                val previousStatus = _syncStatus.value
-                val result = syncManager.pushSingleChange(uid, "subjects", subject.id, subject)
-                handlePartialPushResult(result, previousStatus, "Failed to sync subject")
+                runSinglePush("Failed to sync subject") {
+                    syncManager.pushSingleChange(uid, "subjects", subject.id, subject)
+                }
             }
         }
     }
@@ -791,9 +834,9 @@ class TeacherViewModel(
             }
             authManager.getCurrentUser()?.uid?.let { uid ->
                 markUnsyncedChanges()
-                val previousStatus = _syncStatus.value
-                val result = syncManager.pushSingleChange(uid, "subjects", subject.id, subject)
-                handlePartialPushResult(result, previousStatus, "Failed to sync subject")
+                runSinglePush("Failed to sync subject") {
+                    syncManager.pushSingleChange(uid, "subjects", subject.id, subject)
+                }
             }
         }
     }
@@ -806,9 +849,9 @@ class TeacherViewModel(
             }
             authManager.getCurrentUser()?.uid?.let { uid ->
                 markUnsyncedChanges()
-                val previousStatus = _syncStatus.value
-                val result = syncManager.pushSingleChange(uid, "subjects", updatedSubject.id, updatedSubject)
-                handlePartialPushResult(result, previousStatus, "Failed to sync subject update")
+                runSinglePush("Failed to sync subject update") {
+                    syncManager.pushSingleChange(uid, "subjects", updatedSubject.id, updatedSubject)
+                }
             }
         }
     }
@@ -821,9 +864,9 @@ class TeacherViewModel(
             }
             authManager.getCurrentUser()?.uid?.let { uid ->
                 markUnsyncedChanges()
-                val previousStatus = _syncStatus.value
-                val result = syncManager.syncSubjectDeletionOrTransfer(uid, subject.id, replaceWithId, now)
-                handlePartialPushResult(result, previousStatus, "Failed to sync subject deletion")
+                runSinglePush("Failed to sync subject deletion") {
+                    syncManager.syncSubjectDeletionOrTransfer(uid, subject.id, replaceWithId, now)
+                }
             }
         }
     }
@@ -836,10 +879,9 @@ class TeacherViewModel(
             }
             authManager.getCurrentUser()?.uid?.let { uid ->
                 markUnsyncedChanges()
-                val previousStatus = _syncStatus.value
-                updateSyncStatus(SyncStatus.Syncing)
-                val result = syncManager.pushSubjectsOnly(uid, subjects)
-                handlePartialPushResult(result, previousStatus, "Reset subjects sync failed")
+                runSinglePush("Reset subjects sync failed") {
+                    syncManager.pushSubjectsOnly(uid, subjects)
+                }
             }
         }
     }
@@ -852,10 +894,9 @@ class TeacherViewModel(
             }
             authManager.getCurrentUser()?.uid?.let { uid ->
                 markUnsyncedChanges()
-                val previousStatus = _syncStatus.value
-                updateSyncStatus(SyncStatus.Syncing)
-                val result = syncManager.pushSubjectsOnly(uid, subjects)
-                handlePartialPushResult(result, previousStatus, "Load predefined subjects sync failed")
+                runSinglePush("Load predefined subjects sync failed") {
+                    syncManager.pushSubjectsOnly(uid, subjects)
+                }
             }
         }
     }
@@ -867,10 +908,9 @@ class TeacherViewModel(
             }
             authManager.getCurrentUser()?.uid?.let { uid ->
                 markUnsyncedChanges()
-                val previousStatus = _syncStatus.value
-                updateSyncStatus(SyncStatus.Syncing)
-                val result = syncManager.pushSubjectsOnly(uid, updatedSubjects)
-                handlePartialPushResult(result, previousStatus, "Set all full written sync failed")
+                runSinglePush("Set all full written sync failed") {
+                    syncManager.pushSubjectsOnly(uid, updatedSubjects)
+                }
             }
         }
     }
@@ -930,9 +970,9 @@ class TeacherViewModel(
                     practical = practical,
                     updatedAt = now
                 )
-                val previousStatus = _syncStatus.value
-                val result = syncManager.pushSingleChange(uid, "marks", jobKey, mark)
-                handlePartialPushResult(result, previousStatus, "Failed to sync mark")
+                runSinglePush("Failed to sync mark") {
+                    syncManager.pushSingleChange(uid, "marks", jobKey, mark)
+                }
             }
             activePushJobs.remove(jobKey)
         }
@@ -946,9 +986,9 @@ class TeacherViewModel(
             }
             authManager.getCurrentUser()?.uid?.let { uid ->
                 markUnsyncedChanges()
-                val previousStatus = _syncStatus.value
-                val result = syncManager.deleteMark(uid, mark, now)
-                handlePartialPushResult(result, previousStatus, "Failed to sync mark deletion")
+                runSinglePush("Failed to sync mark deletion") {
+                    syncManager.deleteMark(uid, mark, now)
+                }
             }
         }
     }

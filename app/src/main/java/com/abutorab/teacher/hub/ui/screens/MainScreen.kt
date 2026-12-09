@@ -88,7 +88,8 @@ fun MainScreen(viewModel: TeacherViewModel) {
     val schoolName by viewModel.schoolName.collectAsStateWithLifecycle()
     val userEmail by viewModel.userEmail.collectAsStateWithLifecycle()
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
-    val hasUnsyncedChanges by viewModel.hasUnsyncedChanges.collectAsStateWithLifecycle()
+    val hasFailedPush by viewModel.hasFailedPush.collectAsStateWithLifecycle()
+    val pendingPushCount by viewModel.pendingPushCount.collectAsStateWithLifecycle()
 
     val termDisplay = when (selectedTerm) {
         "ARDHOBARSHIK" -> "অর্ধবার্ষিক"
@@ -374,29 +375,37 @@ fun MainScreen(viewModel: TeacherViewModel) {
                         // Cloud Sync Status Icon
                         IconButton(onClick = { navigateTo(AppScreen.SETTINGS) }) {
                             when {
-                                !isLoggedIn || syncStatus is SyncStatus.Offline -> {
+                                !isLoggedIn -> {
                                     Icon(
                                         imageVector = Icons.Default.CloudOff,
-                                        contentDescription = if (!isLoggedIn) "Signed out" else "Offline - will upload later",
+                                        contentDescription = "Signed out",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
-                                syncStatus is SyncStatus.Syncing -> {
+                                syncStatus is SyncStatus.Syncing || pendingPushCount > 0 -> {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(18.dp),
                                         strokeWidth = 2.dp,
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                 }
-                                syncStatus is SyncStatus.Error || hasUnsyncedChanges -> {
+                                syncStatus is SyncStatus.Offline -> {
+                                    Icon(
+                                        imageVector = Icons.Default.CloudOff,
+                                        contentDescription = "Offline - will upload later",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                syncStatus is SyncStatus.Error || hasFailedPush -> {
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier.size(22.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.CloudQueue,
-                                            contentDescription = "Unsynced changes or sync error",
+                                            contentDescription = "Sync failed",
                                             tint = MaterialTheme.colorScheme.error,
                                             modifier = Modifier.size(22.dp)
                                         )
@@ -409,19 +418,11 @@ fun MainScreen(viewModel: TeacherViewModel) {
                                         )
                                     }
                                 }
-                                syncStatus is SyncStatus.Synced -> {
+                                else -> {
                                     Icon(
                                         imageVector = Icons.Default.CloudDone,
                                         contentDescription = "Synced with cloud",
                                         tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                                else -> {
-                                    Icon(
-                                        imageVector = Icons.Default.CloudQueue,
-                                        contentDescription = "Cloud sync ready",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }

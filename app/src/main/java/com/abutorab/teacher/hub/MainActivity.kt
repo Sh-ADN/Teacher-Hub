@@ -88,7 +88,7 @@ class MainActivity : ComponentActivity() {
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "Your old data could not be upgraded. Do not uninstall yet. Open the previous version, tap Sync Now, then reinstall and sign in.",
+                                    text = "Your old data could not be upgraded automatically. Do not uninstall this app or clear its data. Keep it installed and contact the developer.",
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = MaterialTheme.colorScheme.onBackground,
                                     textAlign = TextAlign.Center
