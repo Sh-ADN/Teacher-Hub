@@ -43,10 +43,11 @@ class AppRepository(
     suspend fun ensurePredefinedSubjectsExist() {
         val existingSubjects = dao.getAllSubjectsOnce()
         val existingIds = existingSubjects.map { it.id }.toSet()
+        val deletedSubjectIds = dao.getDeletedRecordKeysByType(TombstoneUtils.TYPE_SUBJECT).toSet()
         val newSubjects = mutableListOf<SubjectEntity>()
 
         com.abutorab.teacher.hub.domain.PREDEFINED_SUBJECTS.forEach { predefined ->
-            if (predefined.id !in existingIds) {
+            if (predefined.id !in existingIds && predefined.id !in deletedSubjectIds) {
                 val isFifty = isFiftyMarkSubject(predefined.id, predefined.title)
                 val maxWritten = if (isFifty) 50 else 100
                 val passMarks = if (isFifty) 17 else 33
@@ -62,7 +63,8 @@ class AppRepository(
                         hasWritten = true,
                         maxWritten = maxWritten,
                         hasPractical = false,
-                        maxPractical = 0
+                        maxPractical = 0,
+                        updatedAt = 0L
                     )
                 )
             }
@@ -75,6 +77,7 @@ class AppRepository(
 
     suspend fun setAllSubjectsFullWritten(): List<SubjectEntity> {
         val existingSubjects = dao.getAllSubjectsOnce()
+        val now = System.currentTimeMillis()
         val updated = existingSubjects.map { subj ->
             val isFifty = isFiftyMarkSubject(subj.id, subj.title)
             val targetMax = if (isFifty) 50 else 100
@@ -87,7 +90,8 @@ class AppRepository(
                 hasWritten = true,
                 maxWritten = targetMax,
                 hasPractical = false,
-                maxPractical = 0
+                maxPractical = 0,
+                updatedAt = now
             )
         }
         if (updated.isNotEmpty()) {
@@ -97,49 +101,123 @@ class AppRepository(
     }
 
     suspend fun insertSubject(subject: SubjectEntity) {
-        dao.insertSubject(subject)
+        val toSave = if (subject.updatedAt == 0L) subject.copy(updatedAt = System.currentTimeMillis()) else subject
+        dao.insertSubject(toSave)
     }
 
     suspend fun updateSubject(subject: SubjectEntity) {
-        dao.updateSubject(subject)
+        val toSave = if (subject.updatedAt == 0L) subject.copy(updatedAt = System.currentTimeMillis()) else subject
+        dao.updateSubject(toSave)
     }
 
-    suspend fun deleteSubject(subject: SubjectEntity) {
-        dao.deleteSubject(subject)
+    suspend fun deleteSubject(subject: SubjectEntity, deletedAt: Long = System.currentTimeMillis()) {
+        runInTransaction {
+            val subjectMarks = dao.getAllMarksForSubject(subject.id)
+            dao.deleteAllMarksForSubject(subject.id)
+            dao.deleteSubject(subject)
+            val tombstones = buildList {
+                add(DeletedRecordEntity(key = TombstoneUtils.subjectKey(subject.id), type = TombstoneUtils.TYPE_SUBJECT, deletedAt = deletedAt))
+                subjectMarks.forEach { m ->
+                    add(
+                        DeletedRecordEntity(
+                            key = TombstoneUtils.markKey(m.year, m.term, m.rollNumber, m.subjectId),
+                            type = TombstoneUtils.TYPE_MARK,
+                            deletedAt = deletedAt
+                        )
+                    )
+                }
+            }
+            dao.insertDeletedRecords(tombstones)
+        }
     }
 
     suspend fun insertStudent(student: StudentEntity) {
-        dao.insertStudent(student)
+        val toSave = if (student.updatedAt == 0L) student.copy(updatedAt = System.currentTimeMillis()) else student
+        dao.insertStudent(toSave)
     }
 
     suspend fun updateStudent(student: StudentEntity) {
-        dao.updateStudent(student)
+        val toSave = if (student.updatedAt == 0L) student.copy(updatedAt = System.currentTimeMillis()) else student
+        dao.updateStudent(toSave)
     }
 
-    suspend fun deleteStudent(student: StudentEntity) {
-        dao.deleteStudent(student)
+    suspend fun deleteStudent(student: StudentEntity, deletedAt: Long = System.currentTimeMillis()) {
+        runInTransaction {
+            val studentMarks = dao.getMarksForStudent(student.year, student.rollNumber)
+            dao.deleteStudent(student)
+            val tombstones = buildList {
+                add(
+                    DeletedRecordEntity(
+                        key = TombstoneUtils.studentKey(student.year, student.rollNumber),
+                        type = TombstoneUtils.TYPE_STUDENT,
+                        deletedAt = deletedAt
+                    )
+                )
+                studentMarks.forEach { m ->
+                    add(
+                        DeletedRecordEntity(
+                            key = TombstoneUtils.markKey(m.year, m.term, m.rollNumber, m.subjectId),
+                            type = TombstoneUtils.TYPE_MARK,
+                            deletedAt = deletedAt
+                        )
+                    )
+                }
+            }
+            dao.insertDeletedRecords(tombstones)
+        }
     }
 
     suspend fun insertMark(mark: MarkEntity) {
-        dao.insertMark(mark)
+        val toSave = if (mark.updatedAt == 0L) mark.copy(updatedAt = System.currentTimeMillis()) else mark
+        dao.insertMark(toSave)
     }
 
     suspend fun insertMarks(marks: List<MarkEntity>) {
-        dao.insertMarks(marks)
+        val now = System.currentTimeMillis()
+        val toSave = marks.map { if (it.updatedAt == 0L) it.copy(updatedAt = now) else it }
+        dao.insertMarks(toSave)
     }
 
     suspend fun updateMark(mark: MarkEntity) {
-        dao.insertMark(mark)
+        val toSave = if (mark.updatedAt == 0L) mark.copy(updatedAt = System.currentTimeMillis()) else mark
+        dao.insertMark(toSave)
     }
 
-    suspend fun deleteMarks(marks: List<MarkEntity>) {
+    suspend fun deleteMark(mark: MarkEntity, deletedAt: Long = System.currentTimeMillis()) {
+        deleteMarks(listOf(mark), deletedAt)
+    }
+
+    suspend fun deleteMarks(marks: List<MarkEntity>, deletedAt: Long = System.currentTimeMillis()) {
+        if (marks.isEmpty()) return
+        runInTransaction {
+            dao.deleteMarks(marks)
+            val tombstones = marks.map { m ->
+                DeletedRecordEntity(
+                    key = TombstoneUtils.markKey(m.year, m.term, m.rollNumber, m.subjectId),
+                    type = TombstoneUtils.TYPE_MARK,
+                    deletedAt = deletedAt
+                )
+            }
+            dao.insertDeletedRecords(tombstones)
+        }
     }
 
     suspend fun insertStudents(students: List<StudentEntity>) {
-        dao.insertStudents(students)
+        val now = System.currentTimeMillis()
+        val toSave = students.map { if (it.updatedAt == 0L) it.copy(updatedAt = now) else it }
+        dao.insertStudents(toSave)
     }
 
-    suspend fun saveMark(rollNumber: Int, subjectId: String, mcq: Int?, written: Int?, practical: Int?, year: Int, term: String) {
+    suspend fun saveMark(
+        rollNumber: Int,
+        subjectId: String,
+        mcq: Int?,
+        written: Int?,
+        practical: Int?,
+        year: Int,
+        term: String,
+        updatedAt: Long = System.currentTimeMillis()
+    ) {
         val mark = MarkEntity(
             rollNumber = rollNumber,
             subjectId = subjectId,
@@ -147,7 +225,8 @@ class AppRepository(
             term = term,
             mcq = mcq,
             written = written,
-            practical = practical
+            practical = practical,
+            updatedAt = updatedAt
         )
         dao.insertMark(mark)
     }
@@ -156,10 +235,17 @@ class AppRepository(
         return dao.getStudentCountGlobal()
     }
 
-    suspend fun clearAllDataGlobal() {
+    private suspend fun clearEntitiesOnly() {
         dao.deleteAllMarksGlobal()
         dao.deleteAllStudentsGlobal()
         dao.deleteAllSubjects()
+    }
+
+    suspend fun clearAllDataGlobal() {
+        runInTransaction {
+            clearEntitiesOnly()
+            dao.deleteAllDeletedRecords()
+        }
     }
 
     suspend fun saveAllData(subjects: List<SubjectEntity>, students: List<StudentEntity>, marks: List<MarkEntity>) {
@@ -169,26 +255,66 @@ class AppRepository(
     }
 
     suspend fun replaceAllData(subjects: List<SubjectEntity>, students: List<StudentEntity>, marks: List<MarkEntity>) {
-        if (database != null) {
-            database.withTransaction {
-                clearAllDataGlobal()
-                saveAllData(subjects, students, marks)
-                ensurePredefinedSubjectsExist()
-            }
-        } else {
-            clearAllDataGlobal()
+        runInTransaction {
+            clearEntitiesOnly()
             saveAllData(subjects, students, marks)
             ensurePredefinedSubjectsExist()
         }
     }
 
-    suspend fun deleteSubjectAndTransferMarks(subject: SubjectEntity, newSubjectId: String?) {
-        if (newSubjectId != null) {
-            val marks = dao.getAllMarksForSubject(subject.id)
-            val updatedMarks = marks.map { it.copy(subjectId = newSubjectId) }
-            dao.insertMarks(updatedMarks)
+    suspend fun getAllDeletedRecordsOnce(): List<DeletedRecordEntity> {
+        return dao.getAllDeletedRecordsOnce()
+    }
+
+    suspend fun replaceDeletedRecords(records: List<DeletedRecordEntity>) {
+        runInTransaction {
+            dao.deleteAllDeletedRecords()
+            if (records.isNotEmpty()) {
+                dao.insertDeletedRecords(records)
+            }
         }
-        dao.deleteAllMarksForSubject(subject.id)
-        dao.deleteSubject(subject)
+    }
+
+    suspend fun deleteSubjectAndTransferMarks(
+        subject: SubjectEntity,
+        newSubjectId: String?,
+        deletedAt: Long = System.currentTimeMillis()
+    ) {
+        runInTransaction {
+            val marks = dao.getAllMarksForSubject(subject.id)
+            if (newSubjectId != null) {
+                val updatedMarks = marks.map { it.copy(subjectId = newSubjectId, updatedAt = deletedAt) }
+                dao.insertMarks(updatedMarks)
+            }
+            dao.deleteAllMarksForSubject(subject.id)
+            dao.deleteSubject(subject)
+            val tombstones = buildList {
+                add(
+                    DeletedRecordEntity(
+                        key = TombstoneUtils.subjectKey(subject.id),
+                        type = TombstoneUtils.TYPE_SUBJECT,
+                        deletedAt = deletedAt
+                    )
+                )
+                marks.forEach { m ->
+                    add(
+                        DeletedRecordEntity(
+                            key = TombstoneUtils.markKey(m.year, m.term, m.rollNumber, m.subjectId),
+                            type = TombstoneUtils.TYPE_MARK,
+                            deletedAt = deletedAt
+                        )
+                    )
+                }
+            }
+            dao.insertDeletedRecords(tombstones)
+        }
+    }
+
+    private suspend inline fun runInTransaction(crossinline block: suspend () -> Unit) {
+        if (database != null) {
+            database.withTransaction { block() }
+        } else {
+            block()
+        }
     }
 }

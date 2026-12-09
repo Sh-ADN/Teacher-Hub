@@ -2,6 +2,8 @@ package com.abutorab.teacher.hub.data
 
 import android.content.Context
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -66,6 +68,9 @@ interface TeacherDao {
     @Query("SELECT * FROM marks WHERE subjectId = :subjectId")
     suspend fun getAllMarksForSubject(subjectId: String): List<MarkEntity>
 
+    @Query("SELECT * FROM marks WHERE year = :year AND rollNumber = :rollNumber")
+    suspend fun getMarksForStudent(year: Int, rollNumber: Int): List<MarkEntity>
+
     @Query("DELETE FROM subjects")
     suspend fun clearSubjects()
 
@@ -107,19 +112,56 @@ interface TeacherDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMarks(marks: List<MarkEntity>)
+
+    @Delete
+    suspend fun deleteMark(mark: MarkEntity)
+
+    @Delete
+    suspend fun deleteMarks(marks: List<MarkEntity>)
+
+    @Query("SELECT * FROM deleted_records")
+    suspend fun getAllDeletedRecordsOnce(): List<DeletedRecordEntity>
+
+    @Query("SELECT `key` FROM deleted_records WHERE type = :type")
+    suspend fun getDeletedRecordKeysByType(type: String): List<String>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDeletedRecord(record: DeletedRecordEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDeletedRecords(records: List<DeletedRecordEntity>)
+
+    @Query("DELETE FROM deleted_records")
+    suspend fun deleteAllDeletedRecords()
 }
 
 typealias AppDao = TeacherDao
 
 @Database(
-    entities = [StudentEntity::class, SubjectEntity::class, MarkEntity::class],
-    version = 5,
+    entities = [
+        StudentEntity::class,
+        SubjectEntity::class,
+        MarkEntity::class,
+        DeletedRecordEntity::class
+    ],
+    version = 6,
     exportSchema = false
 )
 abstract class TeacherDatabase : RoomDatabase() {
     abstract fun teacherDao(): TeacherDao
 
     companion object {
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE students ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE subjects ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE marks ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `deleted_records` (`key` TEXT NOT NULL, `type` TEXT NOT NULL, `deletedAt` INTEGER NOT NULL, PRIMARY KEY(`key`))"
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: TeacherDatabase? = null
 
@@ -130,6 +172,7 @@ abstract class TeacherDatabase : RoomDatabase() {
                     TeacherDatabase::class.java,
                     "teacherhub_database"
                 )
+                    .addMigrations(MIGRATION_5_6)
                     // NOTE: NEVER add .fallbackToDestructiveMigration() here.
                     // Any future schema change MUST increment version and add a Migration(version, nextVersion) object
                     // to prevent erasing user data on existing installed devices.

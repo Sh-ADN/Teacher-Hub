@@ -13,10 +13,34 @@ import com.abutorab.teacher.hub.data.SubjectEntity
 import com.abutorab.teacher.hub.data.TeacherDatabase
 import com.abutorab.teacher.hub.sync.SyncManager
 import com.abutorab.teacher.hub.sync.SyncStatus
+import com.abutorab.teacher.hub.sync.isOfflineOrTimeout
 import com.abutorab.teacher.hub.util.ThemePreference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
-import kotlin.math.round
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlin.math.roundToInt
+
+enum class PendingWipeAction {
+    SIGN_OUT_AND_CLEAR,
+    SWITCH_ACCOUNT_AND_CLEAR
+}
+
+sealed class WipeCheckState {
+    data object Idle : WipeCheckState()
+    data class UploadingBeforeWipe(val action: PendingWipeAction) : WipeCheckState()
+    data class BlockedUnsynced(val message: String) : WipeCheckState()
+    data class ReadyToConfirm(
+        val action: PendingWipeAction,
+        val studentCount: Int,
+        val markCount: Int
+    ) : WipeCheckState()
+}
 
 class TeacherViewModel(
     application: Application,
@@ -44,19 +68,107 @@ class TeacherViewModel(
 
     val syncManager = SyncManager(repository)
 
+    private val syncMutex = Mutex()
+
+    private val _hasUnsyncedChanges = MutableStateFlow(userPrefs.getBoolean("has_unsynced_changes", false))
+    val hasUnsyncedChanges: StateFlow<Boolean> = _hasUnsyncedChanges.asStateFlow()
+
     private val _syncStatus = MutableStateFlow<SyncStatus>(
         run {
+            val hasUnsynced = userPrefs.getBoolean("has_unsynced_changes", false)
             val lastSync = userPrefs.getLong("last_synced_at", 0L)
-            if (lastSync > 0) SyncStatus.Synced(lastSync) else SyncStatus.Idle
+            val lastChangeCount = userPrefs.getInt("last_sync_change_count", -1)
+            when {
+                hasUnsynced -> SyncStatus.Idle
+                lastSync > 0 -> SyncStatus.Synced(lastSync, if (lastChangeCount >= 0) lastChangeCount else null)
+                else -> SyncStatus.Idle
+            }
         }
     )
     val syncStatus: StateFlow<SyncStatus> = _syncStatus.asStateFlow()
 
+    private val _wipeCheckState = MutableStateFlow<WipeCheckState>(WipeCheckState.Idle)
+    val wipeCheckState: StateFlow<WipeCheckState> = _wipeCheckState.asStateFlow()
+
     private fun updateSyncStatus(status: SyncStatus) {
         _syncStatus.value = status
         if (status is SyncStatus.Synced) {
-            userPrefs.edit().putLong("last_synced_at", status.timestamp).apply()
+            val editor = userPrefs.edit().putLong("last_synced_at", status.timestamp)
+            if (status.changeCount != null) {
+                editor.putInt("last_sync_change_count", status.changeCount)
+            }
+            editor.apply()
         }
+    }
+
+    private fun markUnsyncedChanges() {
+        userPrefs.edit().putBoolean("has_unsynced_changes", true).apply()
+        _hasUnsyncedChanges.value = true
+        if (_syncStatus.value is SyncStatus.Synced) {
+            _syncStatus.value = SyncStatus.Idle
+        }
+    }
+
+    // Cleared in one place only: after a full successful autoMergeWithCloud
+    private fun clearUnsyncedChanges() {
+        userPrefs.edit().putBoolean("has_unsynced_changes", false).apply()
+        _hasUnsyncedChanges.value = false
+    }
+
+    private fun failureStatusFromError(error: Throwable, fallback: String): SyncStatus {
+        return if (isOfflineOrTimeout(error)) {
+            SyncStatus.Offline("Offline - will upload later")
+        } else {
+            SyncStatus.Error(error.message ?: fallback)
+        }
+    }
+
+    private suspend fun runFullSync(uid: String, failureFallback: String = "Sync failed"): Result<Unit> =
+        syncMutex.withLock {
+            updateSyncStatus(SyncStatus.Syncing)
+            val result = try {
+                withTimeout(30_000L) {
+                    syncManager.autoMergeWithCloud(uid)
+                }
+            } catch (e: TimeoutCancellationException) {
+                Result.failure(e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            result.fold(
+                onSuccess = { changeCount ->
+                    val now = System.currentTimeMillis()
+                    userPrefs.edit().putLong("last_full_sync_time", now).apply()
+                    clearUnsyncedChanges()
+                    updateSyncStatus(SyncStatus.Synced(now, changeCount))
+                },
+                onFailure = { e ->
+                    updateSyncStatus(failureStatusFromError(e, failureFallback))
+                }
+            )
+            result.map { }
+        }
+
+    private fun handlePartialPushResult(
+        result: Result<Unit>,
+        previousStatus: SyncStatus,
+        failureFallback: String
+    ) {
+        result.fold(
+            onSuccess = {
+                if (previousStatus is SyncStatus.Error) {
+                    updateSyncStatus(previousStatus)
+                } else if (_syncStatus.value is SyncStatus.Syncing || _syncStatus.value is SyncStatus.Offline || _syncStatus.value is SyncStatus.Synced) {
+                    updateSyncStatus(SyncStatus.Idle)
+                }
+            },
+            onFailure = { e ->
+                markUnsyncedChanges()
+                updateSyncStatus(failureStatusFromError(e, failureFallback))
+            }
+        )
     }
 
     private val themePreference = ThemePreference.getInstance(application)
@@ -100,19 +212,20 @@ class TeacherViewModel(
         val isDifferentAccount = lastUid != null && lastUid != uid
         val hasLocal = syncManager.hasLocalData()
 
-        if (isDifferentAccount && hasLocal) {
+        if (isDifferentAccount && (hasLocal || _hasUnsyncedChanges.value)) {
             updateSyncStatus(SyncStatus.Idle)
             _showDifferentAccountDialog.value = email
             return
         }
 
         if (isDifferentAccount) {
-            repository.clearAllDataGlobal()
-            repository.ensurePredefinedSubjectsExist()
+            wipeLocalDataWhenEmptyAndSynced()
             _geminiApiKey.value = ""
             userPrefs.edit()
                 .remove("gemini_api_key")
                 .remove("last_synced_at")
+                .remove("last_full_sync_time")
+                .remove("last_sync_change_count")
                 .apply()
         }
 
@@ -126,10 +239,7 @@ class TeacherViewModel(
         _userEmail.value = email
         _teacherName.value = name
 
-        syncManager.autoMergeWithCloud(uid).fold(
-            onSuccess = { updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis())) },
-            onFailure = { e -> updateSyncStatus(SyncStatus.Error(e.message ?: "Auto-merge failed")) }
-        )
+        runFullSync(uid, "Auto-merge failed")
     }
 
     fun signInWithGoogle(context: Context) {
@@ -141,7 +251,12 @@ class TeacherViewModel(
             }.onFailure { e ->
                 if (e is com.abutorab.teacher.hub.auth.AuthCancelledException) {
                     val lastSync = userPrefs.getLong("last_synced_at", 0L)
-                    _syncStatus.value = if (lastSync > 0) SyncStatus.Synced(lastSync) else SyncStatus.Idle
+                    val lastChangeCount = userPrefs.getInt("last_sync_change_count", -1)
+                    _syncStatus.value = when {
+                        _hasUnsyncedChanges.value -> SyncStatus.Idle
+                        lastSync > 0 -> SyncStatus.Synced(lastSync, if (lastChangeCount >= 0) lastChangeCount else null)
+                        else -> SyncStatus.Idle
+                    }
                 } else {
                     updateSyncStatus(SyncStatus.Error(e.message ?: "Sign-in failed"))
                     android.widget.Toast.makeText(context, "Sign-in failed: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
@@ -188,44 +303,150 @@ class TeacherViewModel(
         }
     }
 
-    fun confirmSwitchAccountAndClearLocal() {
+    private suspend fun wipeLocalDataWhenEmptyAndSynced() {
+        if (!syncManager.hasLocalData() && !_hasUnsyncedChanges.value) {
+            repository.clearAllDataGlobal()
+            repository.ensurePredefinedSubjectsExist()
+        }
+    }
+
+    fun requestSignOutAndClearData() {
+        viewModelScope.launch {
+            _wipeCheckState.value = WipeCheckState.UploadingBeforeWipe(PendingWipeAction.SIGN_OUT_AND_CLEAR)
+            val uid = authManager.getCurrentUser()?.uid
+            val uploadOk = if (uid != null) {
+                runFullSync(uid, "Upload failed").isSuccess
+            } else {
+                false
+            }
+            if (!uploadOk || _hasUnsyncedChanges.value) {
+                _wipeCheckState.value = WipeCheckState.BlockedUnsynced(
+                    "Some changes are not uploaded yet. Connect to the internet, tap Sync Now, then try again."
+                )
+            } else {
+                val studentCount = repository.allStudentsGlobal.first().size
+                val markCount = repository.allMarksGlobal.first().size
+                _wipeCheckState.value = WipeCheckState.ReadyToConfirm(
+                    action = PendingWipeAction.SIGN_OUT_AND_CLEAR,
+                    studentCount = studentCount,
+                    markCount = markCount
+                )
+            }
+        }
+    }
+
+    fun requestSwitchAccountAndClear() {
         val user = authManager.getCurrentUser() ?: run {
             _showDifferentAccountDialog.value = null
             return
         }
         viewModelScope.launch {
-            updateSyncStatus(SyncStatus.Syncing)
-            repository.clearAllDataGlobal()
-            repository.ensurePredefinedSubjectsExist()
-            _geminiApiKey.value = ""
+            _wipeCheckState.value = WipeCheckState.UploadingBeforeWipe(PendingWipeAction.SWITCH_ACCOUNT_AND_CLEAR)
+            val lastUid = userPrefs.getString("last_signed_in_uid", null)
+            val uploadOk = if (lastUid == null || lastUid == user.uid) {
+                runFullSync(user.uid, "Upload failed").isSuccess
+            } else {
+                // Local records belong to a previous account; only proceed if already fully synced
+                !_hasUnsyncedChanges.value
+            }
 
-            val email = user.email ?: ""
-            val name = user.displayName ?: "Senior Teacher"
-            val uid = user.uid
-
-            userPrefs.edit()
-                .putBoolean("is_logged_in", true)
-                .putString("user_email", email)
-                .putString("teacher_name", name)
-                .putString("last_signed_in_uid", uid)
-                .remove("gemini_api_key")
-                .remove("last_synced_at")
-                .apply()
-
-            _isLoggedIn.value = true
-            _userEmail.value = email
-            _teacherName.value = name
-
-            syncManager.autoMergeWithCloud(uid).fold(
-                onSuccess = {
-                    updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis()))
-                },
-                onFailure = { e ->
-                    updateSyncStatus(SyncStatus.Error(e.message ?: "Cloud sync failed"))
-                }
-            )
-            _showDifferentAccountDialog.value = null
+            if (!uploadOk || _hasUnsyncedChanges.value) {
+                _wipeCheckState.value = WipeCheckState.BlockedUnsynced(
+                    "Some changes are not uploaded yet. Connect to the internet, tap Sync Now, then try again."
+                )
+            } else {
+                val studentCount = repository.allStudentsGlobal.first().size
+                val markCount = repository.allMarksGlobal.first().size
+                _wipeCheckState.value = WipeCheckState.ReadyToConfirm(
+                    action = PendingWipeAction.SWITCH_ACCOUNT_AND_CLEAR,
+                    studentCount = studentCount,
+                    markCount = markCount
+                )
+            }
         }
+    }
+
+    fun confirmVerifiedWipe(context: Context) {
+        val ready = _wipeCheckState.value as? WipeCheckState.ReadyToConfirm ?: return
+        viewModelScope.launch {
+            if (_hasUnsyncedChanges.value) {
+                _wipeCheckState.value = WipeCheckState.BlockedUnsynced(
+                    "Some changes are not uploaded yet. Connect to the internet, tap Sync Now, then try again."
+                )
+                return@launch
+            }
+
+            when (ready.action) {
+                PendingWipeAction.SIGN_OUT_AND_CLEAR -> {
+                    activePushJobs.values.forEach { it.cancel() }
+                    activePushJobs.clear()
+                    authManager.signOut(context)
+                    repository.clearAllDataGlobal()
+                    repository.ensurePredefinedSubjectsExist()
+                    _geminiApiKey.value = ""
+                    _teacherName.value = "Abu Torab High School Teacher"
+                    _schoolName.value = "Abu Torab High School"
+                    _userEmail.value = "teacher@abutorab.edu.bd"
+                    userPrefs.edit()
+                        .putBoolean("is_logged_in", false)
+                        .remove("last_synced_at")
+                        .remove("last_full_sync_time")
+                        .remove("last_sync_change_count")
+                        .remove("last_signed_in_uid")
+                        .remove("gemini_api_key")
+                        .putString("teacher_name", "Abu Torab High School Teacher")
+                        .putString("school_name", "Abu Torab High School")
+                        .putString("user_email", "teacher@abutorab.edu.bd")
+                        .apply()
+                    _isLoggedIn.value = false
+                    updateSyncStatus(SyncStatus.Idle)
+                    _wipeCheckState.value = WipeCheckState.Idle
+                }
+                PendingWipeAction.SWITCH_ACCOUNT_AND_CLEAR -> {
+                    val user = authManager.getCurrentUser() ?: run {
+                        _wipeCheckState.value = WipeCheckState.Idle
+                        _showDifferentAccountDialog.value = null
+                        return@launch
+                    }
+                    activePushJobs.values.forEach { it.cancel() }
+                    activePushJobs.clear()
+                    repository.clearAllDataGlobal()
+                    repository.ensurePredefinedSubjectsExist()
+                    _geminiApiKey.value = ""
+
+                    val email = user.email ?: ""
+                    val name = user.displayName?.ifBlank { "Senior Teacher" } ?: "Senior Teacher"
+                    val uid = user.uid
+
+                    userPrefs.edit()
+                        .putBoolean("is_logged_in", true)
+                        .putString("user_email", email)
+                        .putString("teacher_name", name)
+                        .putString("last_signed_in_uid", uid)
+                        .remove("gemini_api_key")
+                        .remove("last_synced_at")
+                        .remove("last_full_sync_time")
+                        .remove("last_sync_change_count")
+                        .apply()
+
+                    _isLoggedIn.value = true
+                    _userEmail.value = email
+                    _teacherName.value = name
+                    _showDifferentAccountDialog.value = null
+                    _wipeCheckState.value = WipeCheckState.Idle
+
+                    runFullSync(uid, "Cloud sync failed")
+                }
+            }
+        }
+    }
+
+    fun dismissWipeCheck() {
+        _wipeCheckState.value = WipeCheckState.Idle
+    }
+
+    fun confirmSwitchAccountAndClearLocal() {
+        requestSwitchAccountAndClear()
     }
 
     fun cancelSwitchAccount(context: Context) {
@@ -235,18 +456,14 @@ class TeacherViewModel(
             _isLoggedIn.value = false
             updateSyncStatus(SyncStatus.Idle)
             _showDifferentAccountDialog.value = null
+            _wipeCheckState.value = WipeCheckState.Idle
         }
     }
 
     fun triggerManualSync() {
         val user = authManager.getCurrentUser() ?: return
         viewModelScope.launch {
-            updateSyncStatus(SyncStatus.Syncing)
-            val uid = user.uid
-            syncManager.autoMergeWithCloud(uid).fold(
-                onSuccess = { updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis())) },
-                onFailure = { e -> updateSyncStatus(SyncStatus.Error(e.message ?: "Sync failed")) }
-            )
+            runFullSync(user.uid, "Sync failed")
         }
     }
 
@@ -260,6 +477,10 @@ class TeacherViewModel(
     }
 
     fun signOut(context: Context? = null, clearDeviceData: Boolean = false) {
+        if (clearDeviceData) {
+            requestSignOutAndClearData()
+            return
+        }
         viewModelScope.launch {
             activePushJobs.values.forEach { it.cancel() }
             activePushJobs.clear()
@@ -267,29 +488,11 @@ class TeacherViewModel(
             if (context != null) {
                 authManager.signOut(context)
             }
-            if (clearDeviceData) {
-                repository.clearAllDataGlobal()
-                repository.ensurePredefinedSubjectsExist()
-                _geminiApiKey.value = ""
-                _teacherName.value = "Abu Torab High School Teacher"
-                _schoolName.value = "Abu Torab High School"
-                _userEmail.value = "teacher@abutorab.edu.bd"
-                userPrefs.edit()
-                    .putBoolean("is_logged_in", false)
-                    .remove("last_synced_at")
-                    .remove("last_signed_in_uid")
-                    .remove("gemini_api_key")
-                    .putString("teacher_name", "Abu Torab High School Teacher")
-                    .putString("school_name", "Abu Torab High School")
-                    .putString("user_email", "teacher@abutorab.edu.bd")
-                    .apply()
-            } else {
-                val editor = userPrefs.edit().putBoolean("is_logged_in", false)
-                if (currentUid != null) {
-                    editor.putString("last_signed_in_uid", currentUid)
-                }
-                editor.apply()
+            val editor = userPrefs.edit().putBoolean("is_logged_in", false)
+            if (currentUid != null) {
+                editor.putString("last_signed_in_uid", currentUid)
             }
+            editor.apply()
             _isLoggedIn.value = false
             updateSyncStatus(SyncStatus.Idle)
         }
@@ -380,25 +583,26 @@ class TeacherViewModel(
                 val isDifferent = lastUid != null && lastUid != uid
                 val hasLocal = syncManager.hasLocalData()
 
-                if (isDifferent && hasLocal) {
+                if (isDifferent && (hasLocal || _hasUnsyncedChanges.value)) {
                     _showDifferentAccountDialog.value = currentUser.email ?: ""
                     updateSyncStatus(SyncStatus.Idle)
                 } else {
                     if (isDifferent) {
-                        repository.clearAllDataGlobal()
-                        repository.ensurePredefinedSubjectsExist()
+                        wipeLocalDataWhenEmptyAndSynced()
                         _geminiApiKey.value = ""
                         userPrefs.edit()
                             .remove("gemini_api_key")
                             .remove("last_synced_at")
+                            .remove("last_full_sync_time")
+                            .remove("last_sync_change_count")
                             .apply()
                     }
                     userPrefs.edit().putString("last_signed_in_uid", uid).apply()
-                    updateSyncStatus(SyncStatus.Syncing)
-                    syncManager.autoMergeWithCloud(uid).fold(
-                        onSuccess = { updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis())) },
-                        onFailure = { e -> updateSyncStatus(SyncStatus.Error(e.message ?: "Startup sync failed")) }
-                    )
+                    val lastFullSyncTime = userPrefs.getLong("last_full_sync_time", 0L)
+                    val twelveHoursMs = 12L * 60L * 60L * 1000L
+                    if (System.currentTimeMillis() - lastFullSyncTime >= twelveHoursMs) {
+                        runFullSync(uid, "Startup sync failed")
+                    }
                 }
             }
         }
@@ -425,13 +629,20 @@ class TeacherViewModel(
 
     fun addStudent(rollNumber: Int, name: String) {
         viewModelScope.launch {
-            val student = StudentEntity(rollNumber = rollNumber, name = name, year = _selectedYearInt.value)
-            repository.insertStudent(student)
+            val student = StudentEntity(
+                rollNumber = rollNumber,
+                name = name,
+                year = _selectedYearInt.value,
+                updatedAt = System.currentTimeMillis()
+            )
+            withContext(NonCancellable) {
+                repository.insertStudent(student)
+            }
             authManager.getCurrentUser()?.uid?.let { uid ->
-                syncManager.pushSingleChange(uid, "students", "${student.year}_${student.rollNumber}", student).fold(
-                    onSuccess = { updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis())) },
-                    onFailure = { e -> updateSyncStatus(SyncStatus.Error(e.message ?: "Failed to sync student")) }
-                )
+                markUnsyncedChanges()
+                val previousStatus = _syncStatus.value
+                val result = syncManager.pushSingleChange(uid, "students", "${student.year}_${student.rollNumber}", student)
+                handlePartialPushResult(result, previousStatus, "Failed to sync student")
             }
         }
     }
@@ -441,6 +652,7 @@ class TeacherViewModel(
             val lines = csvData.lines()
             val studentsToImport = mutableListOf<StudentEntity>()
             val currentYear = _selectedYearInt.value
+            val now = System.currentTimeMillis()
             for (line in lines) {
                 if (line.isBlank()) continue
                 val parts = line.split(",")
@@ -448,18 +660,27 @@ class TeacherViewModel(
                     val roll = parts[0].trim().toIntOrNull()
                     val name = parts[1].trim()
                     if (roll != null && name.isNotBlank()) {
-                        studentsToImport.add(StudentEntity(rollNumber = roll, name = name, year = currentYear))
+                        studentsToImport.add(
+                            StudentEntity(
+                                rollNumber = roll,
+                                name = name,
+                                year = currentYear,
+                                updatedAt = now
+                            )
+                        )
                     }
                 }
             }
             if (studentsToImport.isNotEmpty()) {
-                repository.insertStudents(studentsToImport)
+                withContext(NonCancellable) {
+                    repository.insertStudents(studentsToImport)
+                }
                 authManager.getCurrentUser()?.uid?.let { uid ->
+                    markUnsyncedChanges()
+                    val previousStatus = _syncStatus.value
                     updateSyncStatus(SyncStatus.Syncing)
-                    syncManager.pushStudentsOnly(uid, studentsToImport).fold(
-                        onSuccess = { updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis())) },
-                        onFailure = { e -> updateSyncStatus(SyncStatus.Error(e.message ?: "CSV import sync failed")) }
-                    )
+                    val result = syncManager.pushStudentsOnly(uid, studentsToImport)
+                    handlePartialPushResult(result, previousStatus, "CSV import sync failed")
                 }
             }
         }
@@ -467,24 +688,35 @@ class TeacherViewModel(
 
     fun updateStudent(student: StudentEntity) {
         viewModelScope.launch {
-            repository.updateStudent(student)
+            val updatedStudent = student.copy(updatedAt = System.currentTimeMillis())
+            withContext(NonCancellable) {
+                repository.updateStudent(updatedStudent)
+            }
             authManager.getCurrentUser()?.uid?.let { uid ->
-                syncManager.pushSingleChange(uid, "students", "${student.year}_${student.rollNumber}", student).fold(
-                    onSuccess = { updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis())) },
-                    onFailure = { e -> updateSyncStatus(SyncStatus.Error(e.message ?: "Failed to sync student update")) }
+                markUnsyncedChanges()
+                val previousStatus = _syncStatus.value
+                val result = syncManager.pushSingleChange(
+                    uid,
+                    "students",
+                    "${updatedStudent.year}_${updatedStudent.rollNumber}",
+                    updatedStudent
                 )
+                handlePartialPushResult(result, previousStatus, "Failed to sync student update")
             }
         }
     }
 
     fun deleteStudent(student: StudentEntity) {
         viewModelScope.launch {
-            repository.deleteStudent(student)
+            val now = System.currentTimeMillis()
+            withContext(NonCancellable) {
+                repository.deleteStudent(student, now)
+            }
             authManager.getCurrentUser()?.uid?.let { uid ->
-                syncManager.deleteStudentAndMarks(uid, student.year, student.rollNumber).fold(
-                    onSuccess = { updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis())) },
-                    onFailure = { e -> updateSyncStatus(SyncStatus.Error(e.message ?: "Failed to sync student deletion")) }
-                )
+                markUnsyncedChanges()
+                val previousStatus = _syncStatus.value
+                val result = syncManager.deleteStudentAndMarks(uid, student.year, student.rollNumber, now)
+                handlePartialPushResult(result, previousStatus, "Failed to sync student deletion")
             }
         }
     }
@@ -512,14 +744,17 @@ class TeacherViewModel(
                 hasWritten = hasWritten,
                 maxWritten = maxWritten,
                 hasPractical = hasPractical,
-                maxPractical = maxPractical
+                maxPractical = maxPractical,
+                updatedAt = System.currentTimeMillis()
             )
-            repository.insertSubject(subject)
+            withContext(NonCancellable) {
+                repository.insertSubject(subject)
+            }
             authManager.getCurrentUser()?.uid?.let { uid ->
-                syncManager.pushSingleChange(uid, "subjects", subject.id, subject).fold(
-                    onSuccess = { updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis())) },
-                    onFailure = { e -> updateSyncStatus(SyncStatus.Error(e.message ?: "Failed to sync subject")) }
-                )
+                markUnsyncedChanges()
+                val previousStatus = _syncStatus.value
+                val result = syncManager.pushSingleChange(uid, "subjects", subject.id, subject)
+                handlePartialPushResult(result, previousStatus, "Failed to sync subject")
             }
         }
     }
@@ -532,7 +767,8 @@ class TeacherViewModel(
         maxPractical: Int
     ) {
         viewModelScope.launch {
-            val id = "sub_" + System.currentTimeMillis()
+            val now = System.currentTimeMillis()
+            val id = "sub_$now"
             val hasMcq = maxMcq > 0
             val hasWritten = maxWritten > 0
             val hasPractical = maxPractical > 0
@@ -547,79 +783,94 @@ class TeacherViewModel(
                 hasWritten = hasWritten,
                 maxWritten = maxWritten,
                 hasPractical = hasPractical,
-                maxPractical = maxPractical
+                maxPractical = maxPractical,
+                updatedAt = now
             )
-            repository.insertSubject(subject)
+            withContext(NonCancellable) {
+                repository.insertSubject(subject)
+            }
             authManager.getCurrentUser()?.uid?.let { uid ->
-                syncManager.pushSingleChange(uid, "subjects", subject.id, subject).fold(
-                    onSuccess = { updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis())) },
-                    onFailure = { e -> updateSyncStatus(SyncStatus.Error(e.message ?: "Failed to sync subject")) }
-                )
+                markUnsyncedChanges()
+                val previousStatus = _syncStatus.value
+                val result = syncManager.pushSingleChange(uid, "subjects", subject.id, subject)
+                handlePartialPushResult(result, previousStatus, "Failed to sync subject")
             }
         }
     }
 
     fun updateSubject(subject: SubjectEntity) {
         viewModelScope.launch {
-            repository.updateSubject(subject)
+            val updatedSubject = subject.copy(updatedAt = System.currentTimeMillis())
+            withContext(NonCancellable) {
+                repository.updateSubject(updatedSubject)
+            }
             authManager.getCurrentUser()?.uid?.let { uid ->
-                syncManager.pushSingleChange(uid, "subjects", subject.id, subject).fold(
-                    onSuccess = { updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis())) },
-                    onFailure = { e -> updateSyncStatus(SyncStatus.Error(e.message ?: "Failed to sync subject update")) }
-                )
+                markUnsyncedChanges()
+                val previousStatus = _syncStatus.value
+                val result = syncManager.pushSingleChange(uid, "subjects", updatedSubject.id, updatedSubject)
+                handlePartialPushResult(result, previousStatus, "Failed to sync subject update")
             }
         }
     }
 
     fun deleteSubject(subject: SubjectEntity, replaceWithId: String? = null) {
         viewModelScope.launch {
-            repository.deleteSubjectAndTransferMarks(subject, replaceWithId)
+            val now = System.currentTimeMillis()
+            withContext(NonCancellable) {
+                repository.deleteSubjectAndTransferMarks(subject, replaceWithId, now)
+            }
             authManager.getCurrentUser()?.uid?.let { uid ->
-                syncManager.syncSubjectDeletionOrTransfer(uid, subject.id, replaceWithId).fold(
-                    onSuccess = { updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis())) },
-                    onFailure = { e -> updateSyncStatus(SyncStatus.Error(e.message ?: "Failed to sync subject deletion")) }
-                )
+                markUnsyncedChanges()
+                val previousStatus = _syncStatus.value
+                val result = syncManager.syncSubjectDeletionOrTransfer(uid, subject.id, replaceWithId, now)
+                handlePartialPushResult(result, previousStatus, "Failed to sync subject deletion")
             }
         }
     }
 
     fun resetAllSubjectsToDefault() {
         viewModelScope.launch {
-            repository.ensurePredefinedSubjectsExist()
-            val subjects = repository.allSubjects.first()
+            val subjects = withContext(NonCancellable) {
+                repository.ensurePredefinedSubjectsExist()
+                repository.allSubjects.first()
+            }
             authManager.getCurrentUser()?.uid?.let { uid ->
+                markUnsyncedChanges()
+                val previousStatus = _syncStatus.value
                 updateSyncStatus(SyncStatus.Syncing)
-                syncManager.pushSubjectsOnly(uid, subjects).fold(
-                    onSuccess = { updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis())) },
-                    onFailure = { e -> updateSyncStatus(SyncStatus.Error(e.message ?: "Reset subjects sync failed")) }
-                )
+                val result = syncManager.pushSubjectsOnly(uid, subjects)
+                handlePartialPushResult(result, previousStatus, "Reset subjects sync failed")
             }
         }
     }
 
     fun loadPredefinedSubjects() {
         viewModelScope.launch {
-            repository.ensurePredefinedSubjectsExist()
-            val subjects = repository.allSubjects.first()
+            val subjects = withContext(NonCancellable) {
+                repository.ensurePredefinedSubjectsExist()
+                repository.allSubjects.first()
+            }
             authManager.getCurrentUser()?.uid?.let { uid ->
+                markUnsyncedChanges()
+                val previousStatus = _syncStatus.value
                 updateSyncStatus(SyncStatus.Syncing)
-                syncManager.pushSubjectsOnly(uid, subjects).fold(
-                    onSuccess = { updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis())) },
-                    onFailure = { e -> updateSyncStatus(SyncStatus.Error(e.message ?: "Load predefined subjects sync failed")) }
-                )
+                val result = syncManager.pushSubjectsOnly(uid, subjects)
+                handlePartialPushResult(result, previousStatus, "Load predefined subjects sync failed")
             }
         }
     }
 
     fun setAllSubjectsFullWritten() {
         viewModelScope.launch {
-            val updatedSubjects = repository.setAllSubjectsFullWritten()
+            val updatedSubjects = withContext(NonCancellable) {
+                repository.setAllSubjectsFullWritten()
+            }
             authManager.getCurrentUser()?.uid?.let { uid ->
+                markUnsyncedChanges()
+                val previousStatus = _syncStatus.value
                 updateSyncStatus(SyncStatus.Syncing)
-                syncManager.pushSubjectsOnly(uid, updatedSubjects).fold(
-                    onSuccess = { updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis())) },
-                    onFailure = { e -> updateSyncStatus(SyncStatus.Error(e.message ?: "Set all full written sync failed")) }
-                )
+                val result = syncManager.pushSubjectsOnly(uid, updatedSubjects)
+                handlePartialPushResult(result, previousStatus, "Set all full written sync failed")
             }
         }
     }
@@ -659,9 +910,15 @@ class TeacherViewModel(
         val jobKey = "${year}_${term}_${rollNumber}_${subjectId}"
 
         activePushJobs[jobKey]?.cancel()
+        if (authManager.getCurrentUser() != null) {
+            markUnsyncedChanges()
+        }
 
         activePushJobs[jobKey] = viewModelScope.launch {
-            repository.saveMark(rollNumber, subjectId, mcq, written, practical, year, term)
+            val now = System.currentTimeMillis()
+            withContext(NonCancellable) {
+                repository.saveMark(rollNumber, subjectId, mcq, written, practical, year, term, now)
+            }
             authManager.getCurrentUser()?.uid?.let { uid ->
                 val mark = MarkEntity(
                     rollNumber = rollNumber,
@@ -670,14 +927,29 @@ class TeacherViewModel(
                     term = term,
                     mcq = mcq,
                     written = written,
-                    practical = practical
+                    practical = practical,
+                    updatedAt = now
                 )
-                syncManager.pushSingleChange(uid, "marks", jobKey, mark).fold(
-                    onSuccess = { updateSyncStatus(SyncStatus.Synced(System.currentTimeMillis())) },
-                    onFailure = { e -> updateSyncStatus(SyncStatus.Error(e.message ?: "Failed to sync mark")) }
-                )
+                val previousStatus = _syncStatus.value
+                val result = syncManager.pushSingleChange(uid, "marks", jobKey, mark)
+                handlePartialPushResult(result, previousStatus, "Failed to sync mark")
             }
             activePushJobs.remove(jobKey)
+        }
+    }
+
+    fun deleteMark(mark: MarkEntity) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            withContext(NonCancellable) {
+                repository.deleteMark(mark, now)
+            }
+            authManager.getCurrentUser()?.uid?.let { uid ->
+                markUnsyncedChanges()
+                val previousStatus = _syncStatus.value
+                val result = syncManager.deleteMark(uid, mark, now)
+                handlePartialPushResult(result, previousStatus, "Failed to sync mark deletion")
+            }
         }
     }
 
@@ -804,19 +1076,15 @@ class TeacherViewModel(
             val hasFail = failedSubjectCount > 0
 
             if (!hasFail && normalSubjectCount > 0) {
-                finalGpa = totalPoints / normalSubjectCount
-                if (finalGpa > 5.0) finalGpa = 5.0
-
-                // Format up to 2 decimal places logically for the step comparison
-                val gpaRounded = (round(finalGpa * 100) / 100.0)
+                finalGpa = calculateTruncatedGpa(totalPoints, normalSubjectCount)
 
                 finalGrade = when {
-                    gpaRounded >= 5.0 -> "A+"
-                    gpaRounded >= 4.0 -> "A"
-                    gpaRounded >= 3.5 -> "A-"
-                    gpaRounded >= 3.0 -> "B"
-                    gpaRounded >= 2.0 -> "C"
-                    gpaRounded >= 1.0 -> "D"
+                    finalGpa >= 5.0 -> "A+"
+                    finalGpa >= 4.0 -> "A"
+                    finalGpa >= 3.5 -> "A-"
+                    finalGpa >= 3.0 -> "B"
+                    finalGpa >= 2.0 -> "C"
+                    finalGpa >= 1.0 -> "D"
                     else -> "F"
                 }
             }
@@ -825,7 +1093,7 @@ class TeacherViewModel(
                 student = student,
                 results = results,
                 totalMarks = totalMarks,
-                finalGpa = round(finalGpa * 100) / 100.0,
+                finalGpa = finalGpa,
                 finalGrade = finalGrade,
                 failedSubjectCount = failedSubjectCount
             )
@@ -847,6 +1115,14 @@ class TeacherViewModel(
     fun onMarksheetSearchChanged(query: String) {
         _marksheetSearchQuery.value = query
     }
+}
+
+internal fun calculateTruncatedGpa(totalPoints: Double, normalSubjectCount: Int): Double {
+    if (normalSubjectCount <= 0) return 0.0
+    val twicePoints = (totalPoints * 2).roundToInt()
+    val hundredths = (twicePoints * 50) / normalSubjectCount
+    val finalGpa = hundredths / 100.0
+    return if (finalGpa > 5.0) 5.0 else finalGpa
 }
 
 internal fun assignMeritPositions(tabulationRows: List<TabulationRow>): List<TabulationRow> {

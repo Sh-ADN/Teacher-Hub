@@ -25,6 +25,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.abutorab.teacher.hub.domain.TeacherViewModel
+import com.abutorab.teacher.hub.domain.WipeCheckState
 import com.abutorab.teacher.hub.sync.SyncStatus
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -45,6 +46,8 @@ fun SettingsScreen(
     val userEmail by viewModel.userEmail.collectAsStateWithLifecycle()
     val showDifferentAccountDialog by viewModel.showDifferentAccountDialog.collectAsStateWithLifecycle()
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
+    val hasUnsyncedChanges by viewModel.hasUnsyncedChanges.collectAsStateWithLifecycle()
+    val wipeCheckState by viewModel.wipeCheckState.collectAsStateWithLifecycle()
     
     val uriHandler = LocalUriHandler.current
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -131,15 +134,14 @@ fun SettingsScreen(
                             Text("Syncing changes with cloud...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                         }
                     }
-                    is SyncStatus.Synced -> {
-                        val dateStr = android.text.format.DateFormat.format("hh:mm a, dd MMM yyyy", status.timestamp).toString()
+                    is SyncStatus.Offline -> {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Default.CloudDone, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                            Text("Last synced: $dateStr", style = MaterialTheme.typography.bodySmall, color = animatedOnSurfaceVariant)
+                            Icon(Icons.Default.CloudOff, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(status.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                     is SyncStatus.Error -> {
@@ -152,9 +154,49 @@ fun SettingsScreen(
                             Text("Sync error: ${status.message}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
                     }
+                    is SyncStatus.Synced -> {
+                        if (hasUnsyncedChanges && isLoggedIn) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                                Text("Unsynced local changes — tap Sync Now to upload", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        } else {
+                            val statusText = if (status.changeCount != null) {
+                                val timeStr = android.text.format.DateFormat.format("HH:mm", status.timestamp).toString()
+                                val label = if (status.changeCount == 1) "change" else "changes"
+                                "Synced $timeStr - ${status.changeCount} $label"
+                            } else {
+                                val dateStr = android.text.format.DateFormat.format("hh:mm a, dd MMM yyyy", status.timestamp).toString()
+                                "Last synced: $dateStr"
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Default.CloudDone, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                Text(statusText, style = MaterialTheme.typography.bodySmall, color = animatedOnSurfaceVariant)
+                            }
+                        }
+                    }
                     is SyncStatus.Idle -> {
                         if (isLoggedIn) {
-                            Text("Cloud sync ready", style = MaterialTheme.typography.bodySmall, color = animatedOnSurfaceVariant)
+                            if (hasUnsyncedChanges) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                                    Text("Unsynced local changes — tap Sync Now to upload", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                }
+                            } else {
+                                Text("Cloud sync ready", style = MaterialTheme.typography.bodySmall, color = animatedOnSurfaceVariant)
+                            }
                         }
                     }
                 }
@@ -651,8 +693,8 @@ fun SettingsScreen(
                     }
                     OutlinedButton(
                         onClick = {
-                            viewModel.signOut(context, clearDeviceData = true)
                             showSignOutDialog = false
+                            viewModel.requestSignOutAndClearData()
                         },
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
@@ -671,7 +713,7 @@ fun SettingsScreen(
         )
     }
 
-    if (showDifferentAccountDialog != null) {
+    if (showDifferentAccountDialog != null && wipeCheckState is WipeCheckState.Idle) {
         val newEmail = showDifferentAccountDialog ?: ""
         AlertDialog(
             onDismissRequest = { viewModel.cancelSwitchAccount(context) },
@@ -682,7 +724,7 @@ fun SettingsScreen(
             },
             confirmButton = {
                 Button(
-                    onClick = { viewModel.confirmSwitchAccountAndClearLocal() },
+                    onClick = { viewModel.requestSwitchAccountAndClear() },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError
@@ -699,5 +741,64 @@ fun SettingsScreen(
                 }
             }
         )
+    }
+
+    when (val state = wipeCheckState) {
+        is WipeCheckState.Idle -> Unit
+        is WipeCheckState.UploadingBeforeWipe -> {
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("Checking Cloud Backup") },
+                text = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                        Text("Uploading local changes before clearing device data...")
+                    }
+                },
+                confirmButton = {}
+            )
+        }
+        is WipeCheckState.BlockedUnsynced -> {
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissWipeCheck() },
+                icon = { Icon(Icons.Default.CloudOff, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                title = { Text("Unsynced Changes Remaining") },
+                text = { Text(state.message) },
+                confirmButton = {
+                    Button(onClick = { viewModel.dismissWipeCheck() }) {
+                        Text("OK")
+                    }
+                }
+            )
+        }
+        is WipeCheckState.ReadyToConfirm -> {
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissWipeCheck() },
+                icon = { Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                title = { Text("Confirm Clear Device Data") },
+                text = {
+                    Text("This will remove ${state.studentCount} students and ${state.markCount} marks from this phone. They stay in your cloud account.")
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { viewModel.confirmVerifiedWipe(context) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        )
+                    ) {
+                        Text("Remove Local Data")
+                    }
+                },
+                dismissButton = {
+                    OutlinedButton(onClick = { viewModel.dismissWipeCheck() }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
     }
 }

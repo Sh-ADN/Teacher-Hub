@@ -8,6 +8,7 @@ import com.abutorab.teacher.hub.domain.SubjectResult
 import com.abutorab.teacher.hub.domain.TabulationRow
 import com.abutorab.teacher.hub.domain.assignMeritPositions
 import com.abutorab.teacher.hub.domain.calculateGrade
+import com.abutorab.teacher.hub.domain.calculateTruncatedGpa
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -303,5 +304,137 @@ class ResultCalculationTest {
         val boundaryPass = calculateGrade(33.0 + 17.0, combinedMax, passMarks = combinedPass)
         assertEquals("D", boundaryPass.letter)
         assertEquals(1.0, boundaryPass.point, 0.01)
+    }
+
+    @Test
+    fun testTruncatedGpaCalculations() {
+        // (a) 34.5 points over 7 subjects = 4.92 (not 4.93)
+        assertEquals(4.92, calculateTruncatedGpa(34.5, 7), 0.0001)
+
+        // (b) 34 points over 7 subjects = 4.85 (not 4.86)
+        assertEquals(4.85, calculateTruncatedGpa(34.0, 7), 0.0001)
+
+        // (c) 23 points over 20 subjects = 1.15 exactly
+        assertEquals(1.15, calculateTruncatedGpa(23.0, 20), 0.0001)
+    }
+
+    @Test
+    fun testPassedLowerTotalRanksAboveFailedHigherTotal() {
+        val passedLower = TabulationRow(
+            student = StudentEntity(rollNumber = 8, name = "Passed Lower", year = 2026),
+            results = emptyMap(),
+            totalMarks = 350.0,
+            finalGpa = 3.0,
+            finalGrade = "B",
+            failedSubjectCount = 0
+        )
+        val failedHigher = TabulationRow(
+            student = StudentEntity(rollNumber = 2, name = "Failed Higher", year = 2026),
+            results = emptyMap(),
+            totalMarks = 500.0,
+            finalGpa = 0.0,
+            finalGrade = "F",
+            failedSubjectCount = 1
+        )
+
+        val ranked = assignMeritPositions(listOf(failedHigher, passedLower))
+        assertEquals(listOf(8, 2), ranked.map { it.student.rollNumber })
+        assertEquals(listOf(1, 2), ranked.map { it.meritPosition })
+    }
+
+    @Test
+    fun testFewerFailsRanksAboveMoreFailsDespiteLowerTotal() {
+        val oneFailLower = TabulationRow(
+            student = StudentEntity(rollNumber = 6, name = "One Fail", year = 2026),
+            results = emptyMap(),
+            totalMarks = 380.0,
+            finalGpa = 0.0,
+            finalGrade = "F",
+            failedSubjectCount = 1
+        )
+        val twoFailsHigher = TabulationRow(
+            student = StudentEntity(rollNumber = 1, name = "Two Fails", year = 2026),
+            results = emptyMap(),
+            totalMarks = 450.0,
+            finalGpa = 0.0,
+            finalGrade = "F",
+            failedSubjectCount = 2
+        )
+
+        val ranked = assignMeritPositions(listOf(twoFailsHigher, oneFailLower))
+        assertEquals(listOf(6, 1), ranked.map { it.student.rollNumber })
+        assertEquals(listOf(1, 2), ranked.map { it.meritPosition })
+    }
+
+    @Test
+    fun testSameFailsHigherTotalFirst() {
+        val oneFailLower = TabulationRow(
+            student = StudentEntity(rollNumber = 3, name = "One Fail Lower", year = 2026),
+            results = emptyMap(),
+            totalMarks = 390.0,
+            finalGpa = 0.0,
+            finalGrade = "F",
+            failedSubjectCount = 1
+        )
+        val oneFailHigher = TabulationRow(
+            student = StudentEntity(rollNumber = 9, name = "One Fail Higher", year = 2026),
+            results = emptyMap(),
+            totalMarks = 430.0,
+            finalGpa = 0.0,
+            finalGrade = "F",
+            failedSubjectCount = 1
+        )
+
+        val ranked = assignMeritPositions(listOf(oneFailLower, oneFailHigher))
+        assertEquals(listOf(9, 3), ranked.map { it.student.rollNumber })
+        assertEquals(listOf(1, 2), ranked.map { it.meritPosition })
+    }
+
+    @Test
+    fun testSameFailsAndSameTotalRoll5AboveRoll7() {
+        val roll7 = TabulationRow(
+            student = StudentEntity(rollNumber = 7, name = "Roll 7", year = 2026),
+            results = emptyMap(),
+            totalMarks = 450.0,
+            finalGpa = 4.0,
+            finalGrade = "A",
+            failedSubjectCount = 0
+        )
+        val roll5 = TabulationRow(
+            student = StudentEntity(rollNumber = 5, name = "Roll 5", year = 2026),
+            results = emptyMap(),
+            totalMarks = 450.0,
+            finalGpa = 3.5,
+            finalGrade = "A-",
+            failedSubjectCount = 0
+        )
+
+        val ranked = assignMeritPositions(listOf(roll7, roll5))
+        assertEquals(listOf(5, 7), ranked.map { it.student.rollNumber })
+        assertEquals(listOf(1, 2), ranked.map { it.meritPosition })
+    }
+
+    @Test
+    fun testNoMarksStudentGetsPositionZeroAndIsLast() {
+        val noMarks = TabulationRow(
+            student = StudentEntity(rollNumber = 1, name = "No Marks", year = 2026),
+            results = emptyMap(),
+            totalMarks = 0.0,
+            finalGpa = 0.0,
+            finalGrade = "-",
+            failedSubjectCount = 0
+        )
+        val failedStudent = TabulationRow(
+            student = StudentEntity(rollNumber = 2, name = "Failed", year = 2026),
+            results = emptyMap(),
+            totalMarks = 120.0,
+            finalGpa = 0.0,
+            finalGrade = "F",
+            failedSubjectCount = 3
+        )
+
+        val ranked = assignMeritPositions(listOf(noMarks, failedStudent))
+        assertEquals(listOf(2, 1), ranked.map { it.student.rollNumber })
+        assertEquals(listOf(1, 0), ranked.map { it.meritPosition })
     }
 }

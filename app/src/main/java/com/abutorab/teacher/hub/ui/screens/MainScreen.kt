@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.abutorab.teacher.hub.R
 import com.abutorab.teacher.hub.domain.TeacherViewModel
+import com.abutorab.teacher.hub.sync.SyncStatus
 import kotlinx.coroutines.launch
 
 enum class AppScreen(val title: String) {
@@ -86,6 +87,8 @@ fun MainScreen(viewModel: TeacherViewModel) {
     val teacherName by viewModel.teacherName.collectAsStateWithLifecycle()
     val schoolName by viewModel.schoolName.collectAsStateWithLifecycle()
     val userEmail by viewModel.userEmail.collectAsStateWithLifecycle()
+    val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
+    val hasUnsyncedChanges by viewModel.hasUnsyncedChanges.collectAsStateWithLifecycle()
 
     val termDisplay = when (selectedTerm) {
         "ARDHOBARSHIK" -> "অর্ধবার্ষিক"
@@ -368,6 +371,63 @@ fun MainScreen(viewModel: TeacherViewModel) {
                         }
                     },
                     actions = {
+                        // Cloud Sync Status Icon
+                        IconButton(onClick = { navigateTo(AppScreen.SETTINGS) }) {
+                            when {
+                                !isLoggedIn || syncStatus is SyncStatus.Offline -> {
+                                    Icon(
+                                        imageVector = Icons.Default.CloudOff,
+                                        contentDescription = if (!isLoggedIn) "Signed out" else "Offline - will upload later",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                syncStatus is SyncStatus.Syncing -> {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                syncStatus is SyncStatus.Error || hasUnsyncedChanges -> {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.size(22.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CloudQueue,
+                                            contentDescription = "Unsynced changes or sync error",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Text(
+                                            text = "!",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.offset(y = 1.dp)
+                                        )
+                                    }
+                                }
+                                syncStatus is SyncStatus.Synced -> {
+                                    Icon(
+                                        imageVector = Icons.Default.CloudDone,
+                                        contentDescription = "Synced with cloud",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                else -> {
+                                    Icon(
+                                        imageVector = Icons.Default.CloudQueue,
+                                        contentDescription = "Cloud sync ready",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+
                         // Quick Theme Toggle
                         IconButton(onClick = {
                             val nextMode = when (themeMode) {
