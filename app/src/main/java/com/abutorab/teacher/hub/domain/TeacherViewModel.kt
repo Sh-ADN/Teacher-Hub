@@ -2,20 +2,31 @@ package com.abutorab.teacher.hub.domain
 
 import android.app.Application
 import android.content.Context
+import android.database.sqlite.SQLiteConstraintException
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.abutorab.teacher.hub.auth.AuthManager
 import com.abutorab.teacher.hub.data.AppRepository
-import com.abutorab.teacher.hub.data.CalculationUtils
 import com.abutorab.teacher.hub.data.MarkEntity
 import com.abutorab.teacher.hub.data.StudentEntity
 import com.abutorab.teacher.hub.data.SubjectEntity
 import com.abutorab.teacher.hub.data.TeacherDatabase
+import com.abutorab.teacher.hub.data.TombstoneUtils
+import com.abutorab.teacher.hub.sync.BackupFormat
 import com.abutorab.teacher.hub.sync.SyncManager
+import com.abutorab.teacher.hub.sync.SyncMergeEngine
 import com.abutorab.teacher.hub.sync.SyncStatus
+import com.abutorab.teacher.hub.sync.TeacherBackup
+import com.abutorab.teacher.hub.sync.isClockSuspicious
 import com.abutorab.teacher.hub.sync.isOfflineOrTimeout
+import com.abutorab.teacher.hub.sync.shouldAutoRetry
 import com.abutorab.teacher.hub.util.ThemePreference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.*
@@ -55,20 +66,24 @@ class TeacherViewModel(
         )
     )
 
-    private val sharedPrefs = application.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
     private val userPrefs = application.getSharedPreferences("teacher_hub_prefs", Context.MODE_PRIVATE)
     val authManager = AuthManager()
 
-    private val _ardhoPercent = MutableStateFlow(sharedPrefs.getInt("somonnito_ardho_percent", 50))
+    private val _ardhoPercent = MutableStateFlow(DEFAULT_ARDHO_PERCENT)
     val ardhoPercent = _ardhoPercent.asStateFlow()
-
-    fun notifySettingsChanged() {
-        _ardhoPercent.value = sharedPrefs.getInt("somonnito_ardho_percent", 50)
-    }
 
     val syncManager = SyncManager(repository)
 
     private val syncMutex = Mutex()
+    private val autoRetryLock = Any()
+
+    @Volatile
+    private var lastAutoRetryAttemptMs: Long = 0L
+
+    private val connectivityManager: ConnectivityManager? =
+        application.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val _hasFailedPush = MutableStateFlow(userPrefs.getBoolean("has_failed_push", false))
     val hasFailedPush: StateFlow<Boolean> = _hasFailedPush.asStateFlow()
@@ -97,6 +112,45 @@ class TeacherViewModel(
     private val _wipeCheckState = MutableStateFlow<WipeCheckState>(WipeCheckState.Idle)
     val wipeCheckState: StateFlow<WipeCheckState> = _wipeCheckState.asStateFlow()
 
+    private val _showClockWarning = MutableStateFlow(false)
+    val showClockWarning: StateFlow<Boolean> = _showClockWarning.asStateFlow()
+
+    private val _userMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val userMessages: SharedFlow<String> = _userMessages.asSharedFlow()
+
+    private val _lastBackupAt = MutableStateFlow(userPrefs.getLong("last_backup_at", 0L))
+    val lastBackupAt: StateFlow<Long> = _lastBackupAt.asStateFlow()
+
+    private val _pendingBackupRestore = MutableStateFlow<TeacherBackup?>(null)
+    val pendingBackupRestore: StateFlow<TeacherBackup?> = _pendingBackupRestore.asStateFlow()
+
+    private suspend inline fun <T> runLocalDbCall(crossinline block: suspend () -> T): T? {
+        return try {
+            withContext(NonCancellable) {
+                block()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: SQLiteConstraintException) {
+            _userMessages.tryEmit("That student no longer exists.")
+            null
+        } catch (e: Exception) {
+            Log.e("TeacherViewModel", "Database error: ${e::class.java.simpleName}")
+            _userMessages.tryEmit("Could not save. Please try again.")
+            null
+        }
+    }
+
+    fun dismissClockWarning() {
+        _showClockWarning.value = false
+    }
+
+    private suspend fun checkDeviceClock(extraNewestTimeSeen: Long = 0L) {
+        val newestLocal = syncManager.getLocalNewestTimestamp()
+        val newest = maxOf(newestLocal, extraNewestTimeSeen)
+        _showClockWarning.value = isClockSuspicious(System.currentTimeMillis(), newest)
+    }
+
     private fun updateSyncStatus(status: SyncStatus) {
         _syncStatus.value = status
         if (status is SyncStatus.Synced) {
@@ -115,7 +169,7 @@ class TeacherViewModel(
         _hasFailedPush.value = true
     }
 
-    // Cleared in one place only: after a full successful autoMergeWithCloud
+    // Cleared only after a full or incremental sync completely succeeds
     private fun clearFailedPush() {
         userPrefs.edit().putBoolean("has_failed_push", false).apply()
         _hasFailedPush.value = false
@@ -142,9 +196,13 @@ class TeacherViewModel(
         }
     }
 
+    private fun hasSyncCursor(): Boolean =
+        userPrefs.contains("pull_cursor") && userPrefs.contains("last_push_time")
+
     private suspend fun runFullSync(uid: String, failureFallback: String = "Sync failed"): Result<Unit> =
         syncMutex.withLock {
             updateSyncStatus(SyncStatus.Syncing)
+            val syncStartTime = System.currentTimeMillis()
             val result = try {
                 withTimeout(180_000L) {
                     syncManager.autoMergeWithCloud(uid)
@@ -159,10 +217,51 @@ class TeacherViewModel(
             result.fold(
                 onSuccess = { changeCount ->
                     val now = System.currentTimeMillis()
-                    userPrefs.edit().putLong("last_full_sync_time", now).apply()
+                    userPrefs.edit()
+                        .putLong("last_full_sync_time", now)
+                        .putLong("pull_cursor", syncManager.lastFullSyncMergedNewestTime)
+                        .putLong("last_push_time", syncStartTime)
+                        .apply()
                     clearFailedPush()
                     clearUnsyncedChanges()
-                    updateSyncStatus(SyncStatus.Synced(now, changeCount))
+                    updateSyncStatus(SyncStatus.Synced(now, changeCount, syncManager.lastSyncParseFailures))
+                    checkDeviceClock(syncManager.lastSyncNewestTimeSeen)
+                },
+                onFailure = { e ->
+                    updateSyncStatus(failureStatusFromError(e, failureFallback))
+                }
+            )
+            result.map { }
+        }
+
+    private suspend fun runIncrementalSync(uid: String, failureFallback: String = "Sync failed"): Result<Unit> =
+        syncMutex.withLock {
+            updateSyncStatus(SyncStatus.Syncing)
+            val pullCursor = userPrefs.getLong("pull_cursor", 0L)
+            val lastPushTime = userPrefs.getLong("last_push_time", 0L)
+            val result = try {
+                withTimeout(180_000L) {
+                    syncManager.incrementalSync(uid, pullCursor, lastPushTime)
+                }
+            } catch (e: TimeoutCancellationException) {
+                Result.failure(e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            result.fold(
+                onSuccess = { outcome ->
+                    val now = System.currentTimeMillis()
+                    userPrefs.edit()
+                        .putLong("last_full_sync_time", now)
+                        .putLong("pull_cursor", outcome.newPullCursor)
+                        .putLong("last_push_time", outcome.syncStartTime)
+                        .apply()
+                    clearFailedPush()
+                    clearUnsyncedChanges()
+                    updateSyncStatus(SyncStatus.Synced(now, outcome.changeCount, outcome.parseFailureCount))
+                    checkDeviceClock(outcome.newestTimeSeen)
                 },
                 onFailure = { e ->
                     updateSyncStatus(failureStatusFromError(e, failureFallback))
@@ -241,9 +340,6 @@ class TeacherViewModel(
     private val _userEmail = MutableStateFlow(userPrefs.getString("user_email", authManager.getCurrentUser()?.email ?: "teacher@abutorab.edu.bd") ?: "teacher@abutorab.edu.bd")
     val userEmail: StateFlow<String> = _userEmail.asStateFlow()
 
-    private val _showSyncConflictDialog = MutableStateFlow(false)
-    val showSyncConflictDialog: StateFlow<Boolean> = _showSyncConflictDialog.asStateFlow()
-
     private val _showDifferentAccountDialog = MutableStateFlow<String?>(null)
     val showDifferentAccountDialog: StateFlow<String?> = _showDifferentAccountDialog.asStateFlow()
 
@@ -270,6 +366,8 @@ class TeacherViewModel(
                 .remove("last_synced_at")
                 .remove("last_full_sync_time")
                 .remove("last_sync_change_count")
+                .remove("pull_cursor")
+                .remove("last_push_time")
                 .apply()
         }
 
@@ -359,7 +457,11 @@ class TeacherViewModel(
             _wipeCheckState.value = WipeCheckState.UploadingBeforeWipe(PendingWipeAction.SIGN_OUT_AND_CLEAR)
             val uid = authManager.getCurrentUser()?.uid
             val uploadOk = if (uid != null) {
-                runFullSync(uid, "Upload failed").isSuccess
+                if (hasSyncCursor()) {
+                    runIncrementalSync(uid, "Upload failed").isSuccess
+                } else {
+                    runFullSync(uid, "Upload failed").isSuccess
+                }
             } else {
                 false
             }
@@ -388,7 +490,11 @@ class TeacherViewModel(
             _wipeCheckState.value = WipeCheckState.UploadingBeforeWipe(PendingWipeAction.SWITCH_ACCOUNT_AND_CLEAR)
             val lastUid = userPrefs.getString("last_signed_in_uid", null)
             val uploadOk = if (lastUid == null || lastUid == user.uid) {
-                runFullSync(user.uid, "Upload failed").isSuccess
+                if (hasSyncCursor()) {
+                    runIncrementalSync(user.uid, "Upload failed").isSuccess
+                } else {
+                    runFullSync(user.uid, "Upload failed").isSuccess
+                }
             } else {
                 // Local records belong to a previous account; only proceed if already fully synced
                 !_hasUnsyncedChanges.value && !_hasFailedPush.value
@@ -436,6 +542,8 @@ class TeacherViewModel(
                         .remove("last_synced_at")
                         .remove("last_full_sync_time")
                         .remove("last_sync_change_count")
+                        .remove("pull_cursor")
+                        .remove("last_push_time")
                         .remove("last_signed_in_uid")
                         .remove("gemini_api_key")
                         .putString("teacher_name", "Abu Torab High School Teacher")
@@ -471,6 +579,8 @@ class TeacherViewModel(
                         .remove("last_synced_at")
                         .remove("last_full_sync_time")
                         .remove("last_sync_change_count")
+                        .remove("pull_cursor")
+                        .remove("last_push_time")
                         .apply()
 
                     _isLoggedIn.value = true
@@ -507,17 +617,49 @@ class TeacherViewModel(
     fun triggerManualSync() {
         val user = authManager.getCurrentUser() ?: return
         viewModelScope.launch {
-            runFullSync(user.uid, "Sync failed")
+            if (hasSyncCursor()) {
+                runIncrementalSync(user.uid, "Sync failed")
+            } else {
+                runFullSync(user.uid, "Sync failed")
+            }
         }
     }
 
-    fun resolveSyncConflict(keepLocal: Boolean) {
-        triggerManualSync()
-        _showSyncConflictDialog.value = false
+    fun retryFailedSyncIfNeeded() {
+        authManager.getCurrentUser() ?: return
+        val nowMs = System.currentTimeMillis()
+        val shouldRetry = synchronized(autoRetryLock) {
+            val syncRunning = syncMutex.isLocked || _syncStatus.value is SyncStatus.Syncing
+            val canRetry = shouldAutoRetry(
+                hasFailedPush = _hasFailedPush.value,
+                isLoggedIn = _isLoggedIn.value,
+                syncRunning = syncRunning,
+                lastAttemptMs = lastAutoRetryAttemptMs,
+                nowMs = nowMs
+            )
+            if (canRetry) {
+                lastAutoRetryAttemptMs = nowMs
+            }
+            canRetry
+        }
+        if (shouldRetry) {
+            triggerManualSync()
+        }
     }
 
-    fun dismissSyncConflict() {
-        _showSyncConflictDialog.value = false
+    private fun registerNetworkCallback() {
+        val cm = connectivityManager ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                retryFailedSyncIfNeeded()
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (_: Exception) {
+            networkCallback = null
+        }
     }
 
     fun signOut(context: Context? = null, clearDeviceData: Boolean = false) {
@@ -559,33 +701,186 @@ class TeacherViewModel(
         _geminiApiKey.value = key
     }
 
+    fun exportBackupToUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val (exportedAt, studentCount, markCount, subjectCount) = withContext(Dispatchers.IO) {
+                    val subjects = repository.allSubjects.first()
+                    val students = repository.allStudentsGlobal.first()
+                    val marks = repository.allMarksGlobal.first()
+                    val tombstones = repository.getAllDeletedRecordsOnce()
+                    val now = System.currentTimeMillis()
+                    val json = BackupFormat.exportToJson(
+                        subjects = subjects,
+                        students = students,
+                        marks = marks,
+                        tombstones = tombstones,
+                        exportedAt = now
+                    )
+                    val stream = context.contentResolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("Could not open backup destination.")
+                    stream.bufferedWriter().use { writer ->
+                        writer.write(json)
+                    }
+                    listOf(now, students.size.toLong(), marks.size.toLong(), subjects.size.toLong())
+                }
+                userPrefs.edit().putLong("last_backup_at", exportedAt).apply()
+                _lastBackupAt.value = exportedAt
+                _userMessages.tryEmit(
+                    "Backup saved: $studentCount students, $markCount marks, $subjectCount subjects."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("TeacherViewModel", "Backup export failed: ${e::class.java.simpleName}")
+                _userMessages.tryEmit("Could not save backup: ${e.message ?: "Write failed"}")
+            }
+        }
+    }
+
+    fun previewBackupFromUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val backup = withContext(Dispatchers.IO) {
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("Could not open selected backup file.")
+                    val json = stream.bufferedReader().use { it.readText() }
+                    BackupFormat.parseBackupJson(json).getOrThrow()
+                }
+                _pendingBackupRestore.value = backup
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("TeacherViewModel", "Backup read failed: ${e::class.java.simpleName}")
+                _userMessages.tryEmit(e.message ?: "Could not read backup file.")
+            }
+        }
+    }
+
+    fun cancelRestoreBackup() {
+        _pendingBackupRestore.value = null
+    }
+
+    fun confirmRestoreBackup() {
+        val backup = _pendingBackupRestore.value ?: return
+        _pendingBackupRestore.value = null
+        viewModelScope.launch {
+            try {
+                val newestSeen = withContext(Dispatchers.IO) {
+                    val localStudents = repository.allStudentsGlobal.first()
+                    val localSubjects = repository.allSubjects.first()
+                    val localMarks = repository.allMarksGlobal.first()
+                    val localTombstones = repository.getAllDeletedRecordsOnce()
+
+                    val merged = SyncMergeEngine.merge(
+                        cloudStudentsById = backup.students.associateBy {
+                            TombstoneUtils.studentKey(it.year, it.rollNumber)
+                        },
+                        cloudSubjectsById = backup.subjects.associateBy {
+                            TombstoneUtils.subjectKey(it.id)
+                        },
+                        cloudMarksById = backup.marks.associateBy {
+                            TombstoneUtils.markKey(it.year, it.term, it.rollNumber, it.subjectId)
+                        },
+                        cloudTombstonesByKey = backup.tombstones.associateBy { it.key },
+                        localStudents = localStudents,
+                        localSubjects = localSubjects,
+                        localMarks = localMarks,
+                        localTombstones = localTombstones
+                    )
+
+                    repository.replaceDeletedRecords(merged.mergedTombstones)
+                    repository.replaceAllData(
+                        merged.mergedSubjects,
+                        merged.mergedStudents,
+                        merged.mergedMarks
+                    )
+                    merged.newestTimeSeen
+                }
+
+                checkDeviceClock(newestSeen)
+                _userMessages.tryEmit(
+                    "Backup restored: ${backup.students.size} students, ${backup.marks.size} marks, ${backup.subjects.size} subjects."
+                )
+                if (authManager.getCurrentUser() != null) {
+                    triggerManualSync()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("TeacherViewModel", "Backup restore failed: ${e::class.java.simpleName}")
+                _userMessages.tryEmit("Could not restore backup: ${e.message ?: "Restore failed"}")
+            }
+        }
+    }
+
     // --- GLOBAL SCOPE STATE ---
-    private val _selectedYearInt = MutableStateFlow(2026)
-    val selectedYear: StateFlow<String> = _selectedYearInt.map { it.toString() }.stateIn(viewModelScope, SharingStarted.Lazily, "2026")
+    private val defaultYear = currentCalendarYear()
+    private val savedYearInPrefs: Int? = if (userPrefs.contains("last_selected_year")) {
+        userPrefs.getInt("last_selected_year", defaultYear)
+    } else {
+        null
+    }
+    private val savedTermInPrefs: String? = userPrefs.getString("last_selected_term", null)?.takeIf { it.isNotBlank() }
+
+    private val _selectedYearInt = MutableStateFlow(savedYearInPrefs ?: defaultYear)
+    val selectedYear: StateFlow<String> = _selectedYearInt.map { it.toString() }.stateIn(
+        viewModelScope,
+        SharingStarted.Lazily,
+        (_selectedYearInt.value).toString()
+    )
     val selectedYearInt: StateFlow<Int> = _selectedYearInt.asStateFlow()
 
-    private val _selectedTerm = MutableStateFlow("ARDHOBARSHIK")
+    private val _selectedTerm = MutableStateFlow(savedTermInPrefs ?: "ARDHOBARSHIK")
     val selectedTerm: StateFlow<String> = _selectedTerm.asStateFlow()
 
+    private val _rememberedSession = MutableStateFlow(
+        if (savedYearInPrefs != null && savedTermInPrefs != null) savedYearInPrefs to savedTermInPrefs else null
+    )
+    val rememberedSession: StateFlow<Pair<Int, String>?> = _rememberedSession.asStateFlow()
+
+    val availableYears: StateFlow<List<Int>> = repository.allStudentsGlobal
+        .map { students ->
+            buildAvailableYears(
+                currentYear = currentCalendarYear(),
+                studentYears = students.map { it.year }
+            )
+        }
+        .stateIn(viewModelScope, SharingStarted.Lazily, buildAvailableYears())
+
+    private fun persistSelectedSession(year: Int, term: String) {
+        userPrefs.edit()
+            .putInt("last_selected_year", year)
+            .putString("last_selected_term", term)
+            .apply()
+        _rememberedSession.value = year to term
+    }
+
     fun selectYear(year: String) {
-        _selectedYearInt.value = year.toIntOrNull() ?: 2026
+        val parsed = year.toIntOrNull() ?: currentCalendarYear()
+        _selectedYearInt.value = parsed
+        persistSelectedSession(parsed, _selectedTerm.value)
     }
 
     fun selectYear(year: Int) {
         _selectedYearInt.value = year
+        persistSelectedSession(year, _selectedTerm.value)
     }
 
     fun selectTerm(term: String) {
         _selectedTerm.value = term
+        persistSelectedSession(_selectedYearInt.value, term)
     }
 
     fun setYearAndTerm(year: Int, term: String) {
         _selectedYearInt.value = year
         _selectedTerm.value = term
+        persistSelectedSession(year, term)
     }
 
     // Global
     val allSubjects = repository.allSubjects.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+    val allMarksGlobal = repository.allMarksGlobal.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val allStudents = _selectedYearInt.flatMapLatest { year ->
@@ -616,9 +911,11 @@ class TeacherViewModel(
     }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     init {
+        registerNetworkCallback()
         viewModelScope.launch {
             repository.createInitialDataIfEmpty()
             repository.ensurePredefinedSubjectsExist()
+            checkDeviceClock()
 
             val currentUser = authManager.getCurrentUser()
             if (currentUser != null) {
@@ -639,13 +936,19 @@ class TeacherViewModel(
                             .remove("last_synced_at")
                             .remove("last_full_sync_time")
                             .remove("last_sync_change_count")
+                            .remove("pull_cursor")
+                            .remove("last_push_time")
                             .apply()
                     }
                     userPrefs.edit().putString("last_signed_in_uid", uid).apply()
                     val lastFullSyncTime = userPrefs.getLong("last_full_sync_time", 0L)
                     val twelveHoursMs = 12L * 60L * 60L * 1000L
                     if (System.currentTimeMillis() - lastFullSyncTime >= twelveHoursMs) {
-                        runFullSync(uid, "Startup sync failed")
+                        if (hasSyncCursor()) {
+                            runIncrementalSync(uid, "Startup sync failed")
+                        } else {
+                            runFullSync(uid, "Startup sync failed")
+                        }
                     }
                 }
             }
@@ -679,9 +982,9 @@ class TeacherViewModel(
                 year = _selectedYearInt.value,
                 updatedAt = System.currentTimeMillis()
             )
-            withContext(NonCancellable) {
+            runLocalDbCall {
                 repository.insertStudent(student)
-            }
+            } ?: return@launch
             authManager.getCurrentUser()?.uid?.let { uid ->
                 markUnsyncedChanges()
                 runSinglePush("Failed to sync student") {
@@ -691,50 +994,39 @@ class TeacherViewModel(
         }
     }
 
-    fun importStudentsFromCsv(csvData: String) {
-        viewModelScope.launch {
-            val lines = csvData.lines()
-            val studentsToImport = mutableListOf<StudentEntity>()
-            val currentYear = _selectedYearInt.value
-            val now = System.currentTimeMillis()
-            for (line in lines) {
-                if (line.isBlank()) continue
-                val parts = line.split(",")
-                if (parts.size >= 2) {
-                    val roll = parts[0].trim().toIntOrNull()
-                    val name = parts[1].trim()
-                    if (roll != null && name.isNotBlank()) {
-                        studentsToImport.add(
-                            StudentEntity(
-                                rollNumber = roll,
-                                name = name,
-                                year = currentYear,
-                                updatedAt = now
-                            )
-                        )
-                    }
-                }
-            }
-            if (studentsToImport.isNotEmpty()) {
-                withContext(NonCancellable) {
-                    repository.insertStudents(studentsToImport)
-                }
-                authManager.getCurrentUser()?.uid?.let { uid ->
-                    markUnsyncedChanges()
-                    runSinglePush("CSV import sync failed") {
-                        syncManager.pushStudentsOnly(uid, studentsToImport)
-                    }
+    suspend fun importStudents(rows: List<ParsedStudentRow>): Boolean {
+        if (rows.isEmpty()) return false
+        val currentYear = _selectedYearInt.value
+        val now = System.currentTimeMillis()
+        val studentsToImport = rows.map { parsed ->
+            StudentEntity(
+                rollNumber = parsed.roll,
+                name = parsed.name,
+                year = currentYear,
+                updatedAt = now
+            )
+        }
+        runLocalDbCall {
+            repository.insertStudents(studentsToImport)
+        } ?: return false
+
+        authManager.getCurrentUser()?.uid?.let { uid ->
+            markUnsyncedChanges()
+            viewModelScope.launch {
+                runSinglePush("CSV import sync failed") {
+                    syncManager.pushStudentsOnly(uid, studentsToImport)
                 }
             }
         }
+        return true
     }
 
     fun updateStudent(student: StudentEntity) {
         viewModelScope.launch {
             val updatedStudent = student.copy(updatedAt = System.currentTimeMillis())
-            withContext(NonCancellable) {
+            runLocalDbCall {
                 repository.updateStudent(updatedStudent)
-            }
+            } ?: return@launch
             authManager.getCurrentUser()?.uid?.let { uid ->
                 markUnsyncedChanges()
                 runSinglePush("Failed to sync student update") {
@@ -749,12 +1041,36 @@ class TeacherViewModel(
         }
     }
 
+    fun changeStudentRoll(oldRoll: Int, newRoll: Int, year: Int, newName: String) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val result = runLocalDbCall {
+                repository.changeRoll(oldRoll, newRoll, year, now, newName)
+            } ?: return@launch
+
+            when (result) {
+                is RollChangeResult.NoOp -> return@launch
+                is RollChangeResult.Error -> {
+                    _userMessages.tryEmit(result.message)
+                }
+                is RollChangeResult.Plan -> {
+                    authManager.getCurrentUser()?.uid?.let { uid ->
+                        markUnsyncedChanges()
+                        runSinglePush("Failed to sync roll change") {
+                            syncManager.syncRollChange(uid, result)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun deleteStudent(student: StudentEntity) {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
-            withContext(NonCancellable) {
+            runLocalDbCall {
                 repository.deleteStudent(student, now)
-            }
+            } ?: return@launch
             authManager.getCurrentUser()?.uid?.let { uid ->
                 markUnsyncedChanges()
                 runSinglePush("Failed to sync student deletion") {
@@ -764,89 +1080,12 @@ class TeacherViewModel(
         }
     }
 
-    fun addSubject(
-        id: String,
-        title: String,
-        maxMarks: Int,
-        passMarks: Int,
-        hasMcq: Boolean,
-        maxMcq: Int,
-        hasWritten: Boolean,
-        maxWritten: Int,
-        hasPractical: Boolean,
-        maxPractical: Int
-    ) {
-        viewModelScope.launch {
-            val subject = SubjectEntity(
-                id = id,
-                title = title,
-                maxMarks = maxMarks,
-                passMarks = passMarks,
-                hasMcq = hasMcq,
-                maxMcq = maxMcq,
-                hasWritten = hasWritten,
-                maxWritten = maxWritten,
-                hasPractical = hasPractical,
-                maxPractical = maxPractical,
-                updatedAt = System.currentTimeMillis()
-            )
-            withContext(NonCancellable) {
-                repository.insertSubject(subject)
-            }
-            authManager.getCurrentUser()?.uid?.let { uid ->
-                markUnsyncedChanges()
-                runSinglePush("Failed to sync subject") {
-                    syncManager.pushSingleChange(uid, "subjects", subject.id, subject)
-                }
-            }
-        }
-    }
-
-    fun addSubject(
-        title: String,
-        code: String,
-        maxMcq: Int,
-        maxWritten: Int,
-        maxPractical: Int
-    ) {
-        viewModelScope.launch {
-            val now = System.currentTimeMillis()
-            val id = "sub_$now"
-            val hasMcq = maxMcq > 0
-            val hasWritten = maxWritten > 0
-            val hasPractical = maxPractical > 0
-            val maxMarks = (if (hasMcq) maxMcq else 0) + (if (hasWritten) maxWritten else 0) + (if (hasPractical) maxPractical else 0)
-            val subject = SubjectEntity(
-                id = id,
-                title = title,
-                maxMarks = if (maxMarks > 0) maxMarks else 100,
-                passMarks = 33,
-                hasMcq = hasMcq,
-                maxMcq = maxMcq,
-                hasWritten = hasWritten,
-                maxWritten = maxWritten,
-                hasPractical = hasPractical,
-                maxPractical = maxPractical,
-                updatedAt = now
-            )
-            withContext(NonCancellable) {
-                repository.insertSubject(subject)
-            }
-            authManager.getCurrentUser()?.uid?.let { uid ->
-                markUnsyncedChanges()
-                runSinglePush("Failed to sync subject") {
-                    syncManager.pushSingleChange(uid, "subjects", subject.id, subject)
-                }
-            }
-        }
-    }
-
     fun updateSubject(subject: SubjectEntity) {
         viewModelScope.launch {
             val updatedSubject = subject.copy(updatedAt = System.currentTimeMillis())
-            withContext(NonCancellable) {
+            runLocalDbCall {
                 repository.updateSubject(updatedSubject)
-            }
+            } ?: return@launch
             authManager.getCurrentUser()?.uid?.let { uid ->
                 markUnsyncedChanges()
                 runSinglePush("Failed to sync subject update") {
@@ -859,9 +1098,9 @@ class TeacherViewModel(
     fun deleteSubject(subject: SubjectEntity, replaceWithId: String? = null) {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
-            withContext(NonCancellable) {
+            runLocalDbCall {
                 repository.deleteSubjectAndTransferMarks(subject, replaceWithId, now)
-            }
+            } ?: return@launch
             authManager.getCurrentUser()?.uid?.let { uid ->
                 markUnsyncedChanges()
                 runSinglePush("Failed to sync subject deletion") {
@@ -873,10 +1112,10 @@ class TeacherViewModel(
 
     fun resetAllSubjectsToDefault() {
         viewModelScope.launch {
-            val subjects = withContext(NonCancellable) {
+            val subjects = runLocalDbCall {
                 repository.ensurePredefinedSubjectsExist()
                 repository.allSubjects.first()
-            }
+            } ?: return@launch
             authManager.getCurrentUser()?.uid?.let { uid ->
                 markUnsyncedChanges()
                 runSinglePush("Reset subjects sync failed") {
@@ -888,10 +1127,10 @@ class TeacherViewModel(
 
     fun loadPredefinedSubjects() {
         viewModelScope.launch {
-            val subjects = withContext(NonCancellable) {
+            val subjects = runLocalDbCall {
                 repository.ensurePredefinedSubjectsExist()
                 repository.allSubjects.first()
-            }
+            } ?: return@launch
             authManager.getCurrentUser()?.uid?.let { uid ->
                 markUnsyncedChanges()
                 runSinglePush("Load predefined subjects sync failed") {
@@ -903,9 +1142,9 @@ class TeacherViewModel(
 
     fun setAllSubjectsFullWritten() {
         viewModelScope.launch {
-            val updatedSubjects = withContext(NonCancellable) {
+            val updatedSubjects = runLocalDbCall {
                 repository.setAllSubjectsFullWritten()
-            }
+            } ?: return@launch
             authManager.getCurrentUser()?.uid?.let { uid ->
                 markUnsyncedChanges()
                 runSinglePush("Set all full written sync failed") {
@@ -950,16 +1189,18 @@ class TeacherViewModel(
         val jobKey = "${year}_${term}_${rollNumber}_${subjectId}"
 
         activePushJobs[jobKey]?.cancel()
-        if (authManager.getCurrentUser() != null) {
-            markUnsyncedChanges()
-        }
 
         activePushJobs[jobKey] = viewModelScope.launch {
             val now = System.currentTimeMillis()
-            withContext(NonCancellable) {
+            val saved = runLocalDbCall {
                 repository.saveMark(rollNumber, subjectId, mcq, written, practical, year, term, now)
             }
+            if (saved == null) {
+                activePushJobs.remove(jobKey)
+                return@launch
+            }
             authManager.getCurrentUser()?.uid?.let { uid ->
+                markUnsyncedChanges()
                 val mark = MarkEntity(
                     rollNumber = rollNumber,
                     subjectId = subjectId,
@@ -981,9 +1222,9 @@ class TeacherViewModel(
     fun deleteMark(mark: MarkEntity) {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
-            withContext(NonCancellable) {
+            runLocalDbCall {
                 repository.deleteMark(mark, now)
-            }
+            } ?: return@launch
             authManager.getCurrentUser()?.uid?.let { uid ->
                 markUnsyncedChanges()
                 runSinglePush("Failed to sync mark deletion") {
@@ -1004,143 +1245,15 @@ class TeacherViewModel(
     ) { (students, marks, subjects), (termLists, termConfig) ->
         val (ardhoList, barshikList) = termLists
         val (term, ardhoPct) = termConfig
-        val ardhoMap = ardhoList.associateBy { Pair(it.rollNumber, it.subjectId) }
-        val barshikMap = barshikList.associateBy { Pair(it.rollNumber, it.subjectId) }
-        val termMarksMap = marks.associateBy { Pair(it.rollNumber, it.subjectId) }
-
-        val isSomonnito = term == "SOMONNITO"
-
-        val tabulationRows = students.map { student ->
-            // Build full results map ensuring every subject exists (even if missing/null)
-            val results = subjects.associate { subj ->
-                val key = Pair(student.rollNumber, subj.id)
-                val sr = if (isSomonnito) {
-                    val ardho = ardhoMap[key]
-                    val barshik = barshikMap[key]
-                    val exact = CalculationUtils.getSomonnitoExactTotal(ardho, barshik, ardhoPct, subj)
-                    if (exact != null) {
-                        SubjectResult(subj, null, null, null, exactTotal = exact)
-                    } else {
-                        SubjectResult(subj, null, null, null, exactTotal = null)
-                    }
-                } else {
-                    val mark = termMarksMap[key]
-                    SubjectResult(subj, mark?.mcq, mark?.written, mark?.practical)
-                }
-                subj.id to sr
-            }
-
-            var totalMarks = 0.0
-            var totalPoints = 0.0
-            var failedSubjectCount = 0
-            var normalSubjectCount = 0
-
-            val bangla1 = results.values.find { it.subject.title.contains("bangla", true) && it.subject.title.contains("1st", true) }
-            val bangla2 = results.values.find { it.subject.title.contains("bangla", true) && it.subject.title.contains("2nd", true) }
-            val english1 = results.values.find { it.subject.title.contains("english", true) && it.subject.title.contains("1st", true) }
-            val english2 = results.values.find { it.subject.title.contains("english", true) && it.subject.title.contains("2nd", true) }
-
-            val combinedSubjects = setOfNotNull(bangla1?.subject?.id, bangla2?.subject?.id, english1?.subject?.id, english2?.subject?.id)
-
-            fun processCombined(paper1: SubjectResult?, paper2: SubjectResult?) {
-                val p1Inputted = paper1?.isEntered == true
-                val p2Inputted = paper2?.isEntered == true
-
-                if (paper1 != null && paper2 != null) {
-                    if (p1Inputted && p2Inputted) {
-                        val total = paper1.total + paper2.total
-                        totalMarks += total
-
-                        val combinedGrade = calculateGrade(
-                            total,
-                            paper1.subject.maxMarks + paper2.subject.maxMarks,
-                            paper1.subject.passMarks + paper2.subject.passMarks
-                        )
-
-                        if (combinedGrade.point == 0.0) {
-                            failedSubjectCount++
-                        }
-
-                        totalPoints += combinedGrade.point
-                        normalSubjectCount++
-                    } else if (p1Inputted) {
-                        totalMarks += paper1.total
-                        val grade = calculateGrade(paper1.total, paper1.subject.maxMarks, paper1.subject.passMarks)
-                        if (grade.point == 0.0) failedSubjectCount++
-                        totalPoints += grade.point
-                        normalSubjectCount++
-                    } else if (p2Inputted) {
-                        totalMarks += paper2.total
-                        val grade = calculateGrade(paper2.total, paper2.subject.maxMarks, paper2.subject.passMarks)
-                        if (grade.point == 0.0) failedSubjectCount++
-                        totalPoints += grade.point
-                        normalSubjectCount++
-                    }
-                } else if (paper1 != null && p1Inputted) {
-                    totalMarks += paper1.total
-                    val grade = calculateGrade(paper1.total, paper1.subject.maxMarks, paper1.subject.passMarks)
-                    if (grade.point == 0.0) failedSubjectCount++
-                    totalPoints += grade.point
-                    normalSubjectCount++
-                } else if (paper2 != null && p2Inputted) {
-                    totalMarks += paper2.total
-                    val grade = calculateGrade(paper2.total, paper2.subject.maxMarks, paper2.subject.passMarks)
-                    if (grade.point == 0.0) failedSubjectCount++
-                    totalPoints += grade.point
-                    normalSubjectCount++
-                }
-            }
-
-            processCombined(bangla1, bangla2)
-            processCombined(english1, english2)
-
-            results.values.forEach { result ->
-                if (!combinedSubjects.contains(result.subject.id)) {
-                    if (result.isEntered) {
-                        totalMarks += result.total
-
-                        val grade = calculateGrade(result.total, result.subject.maxMarks, result.subject.passMarks)
-                        if (grade.point == 0.0) {
-                            failedSubjectCount++
-                        }
-
-                        totalPoints += grade.point
-                        normalSubjectCount++
-                    }
-                }
-            }
-
-            var finalGpa = 0.0
-            var finalGrade = if (normalSubjectCount == 0) "-" else "F"
-
-            val hasFail = failedSubjectCount > 0
-
-            if (!hasFail && normalSubjectCount > 0) {
-                finalGpa = calculateTruncatedGpa(totalPoints, normalSubjectCount)
-
-                finalGrade = when {
-                    finalGpa >= 5.0 -> "A+"
-                    finalGpa >= 4.0 -> "A"
-                    finalGpa >= 3.5 -> "A-"
-                    finalGpa >= 3.0 -> "B"
-                    finalGpa >= 2.0 -> "C"
-                    finalGpa >= 1.0 -> "D"
-                    else -> "F"
-                }
-            }
-
-            TabulationRow(
-                student = student,
-                results = results,
-                totalMarks = totalMarks,
-                finalGpa = finalGpa,
-                finalGrade = finalGrade,
-                failedSubjectCount = failedSubjectCount
-            )
-        }
-
-        // Calculate merit position
-        assignMeritPositions(tabulationRows).sortedBy { it.student.rollNumber } // Return sorted by roll number for the grid
+        buildTabulation(
+            subjects = subjects,
+            students = students,
+            marks = marks,
+            ardhoMarks = ardhoList,
+            barshikMarks = barshikList,
+            term = term,
+            ardhoPercent = ardhoPct
+        )
     }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     // --- MARKSHEET STATE ---
@@ -1154,6 +1267,21 @@ class TeacherViewModel(
 
     fun onMarksheetSearchChanged(query: String) {
         _marksheetSearchQuery.value = query
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        networkCallback?.let { callback ->
+            try {
+                connectivityManager?.unregisterNetworkCallback(callback)
+            } catch (_: Exception) {
+            }
+            networkCallback = null
+        }
+    }
+
+    companion object {
+        private const val DEFAULT_ARDHO_PERCENT = 50
     }
 }
 
@@ -1176,4 +1304,14 @@ internal fun assignMeritPositions(tabulationRows: List<TabulationRow>): List<Tab
     return sortedTabulation.mapIndexed { index, row ->
         row.copy(meritPosition = if (row.finalGrade == "-") 0 else index + 1)
     }
+}
+
+fun currentCalendarYear(): Int = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+
+fun buildAvailableYears(
+    currentYear: Int = currentCalendarYear(),
+    studentYears: Collection<Int> = emptyList()
+): List<Int> {
+    val endYear = maxOf(2020, currentYear + 3)
+    return ((2020..endYear) + studentYears).distinct().sorted()
 }

@@ -40,9 +40,18 @@ object ScannerUtil {
     }
 
     suspend fun scanMarksheet(bitmap: Bitmap, apiKey: String): Result<List<ScanResultItem>> = withContext(Dispatchers.IO) {
+        scanBase64Image(bitmap.toBase64(), apiKey)
+    }
+
+    suspend fun scanMarksheet(jpegBytes: ByteArray, apiKey: String): Result<List<ScanResultItem>> = withContext(Dispatchers.IO) {
+        val base64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+        scanBase64Image(base64, apiKey)
+    }
+
+    private suspend fun scanBase64Image(base64Image: String, apiKey: String): Result<List<ScanResultItem>> {
         if (apiKey.isEmpty() || apiKey == "MY_GEMINI_API_KEY") {
             Log.e("ScannerUtil", "API Key is missing!")
-            return@withContext Result.failure(Exception("API Key is missing"))
+            return Result.failure(Exception("API Key is missing"))
         }
 
         val prompt = """
@@ -75,21 +84,24 @@ object ScannerUtil {
             contents = listOf(Content(
                 parts = listOf(
                     Part(text = prompt),
-                    Part(inlineData = InlineData(mimeType = "image/jpeg", data = bitmap.toBase64()))
+                    Part(inlineData = InlineData(mimeType = "image/jpeg", data = base64Image))
                 )
             ))
         )
 
-        try {
+        return try {
             val response = RetrofitClient.service.generateContent(apiKey, request)
-            val text = response.candidates?.firstOrNull()?.content?.parts?.firstOrNull()?.text ?: return@withContext Result.failure(Exception("Empty API Response"))
-            
+            val text = response.candidates?.firstOrNull()?.content?.parts?.firstOrNull()?.text
+                ?: return Result.failure(Exception("Empty API Response"))
+
             val cleanedText = text.replace("```json", "").replace("```", "").trim()
-            
+
             val moshi = Moshi.Builder().build()
             val adapter = moshi.adapter(ScanResponse::class.java)
             val scanResponse = adapter.fromJson(cleanedText)
             Result.success(scanResponse?.results ?: emptyList())
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: retrofit2.HttpException) {
             val errorBody = e.response()?.errorBody()?.string() ?: "Unknown HTTP error"
             Log.e("ScannerUtil", "HTTP Error ${e.code()}: $errorBody", e)

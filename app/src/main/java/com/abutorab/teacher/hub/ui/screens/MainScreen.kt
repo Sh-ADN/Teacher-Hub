@@ -75,6 +75,8 @@ fun MainScreen(viewModel: TeacherViewModel) {
     val scope = rememberCoroutineScope()
 
     val selectedYear by viewModel.selectedYear.collectAsStateWithLifecycle()
+    val selectedYearInt by viewModel.selectedYearInt.collectAsStateWithLifecycle()
+    val availableYears by viewModel.availableYears.collectAsStateWithLifecycle()
     val selectedTerm by viewModel.selectedTerm.collectAsStateWithLifecycle()
 
     LaunchedEffect(selectedTerm, currentScreen) {
@@ -90,6 +92,14 @@ fun MainScreen(viewModel: TeacherViewModel) {
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
     val hasFailedPush by viewModel.hasFailedPush.collectAsStateWithLifecycle()
     val pendingPushCount by viewModel.pendingPushCount.collectAsStateWithLifecycle()
+    val showClockWarning by viewModel.showClockWarning.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(viewModel) {
+        viewModel.userMessages.collect { message ->
+            snackbarHostState.showSnackbar(message)
+        }
+    }
 
     val termDisplay = when (selectedTerm) {
         "ARDHOBARSHIK" -> "অর্ধবার্ষিক"
@@ -312,7 +322,7 @@ fun MainScreen(viewModel: TeacherViewModel) {
                     )
 
                     NavigationDrawerItem(
-                        icon = { Icon(Icons.Default.EventNote, contentDescription = null) },
+                        icon = { Icon(Icons.AutoMirrored.Filled.EventNote, contentDescription = null) },
                         label = { Text("Academic Term ($termDisplay)") },
                         selected = currentScreen == AppScreen.TERM_PICKER,
                         onClick = {
@@ -350,6 +360,7 @@ fun MainScreen(viewModel: TeacherViewModel) {
         }
     ) {
         Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 TopAppBar(
                     title = {
@@ -475,48 +486,89 @@ fun MainScreen(viewModel: TeacherViewModel) {
                 }
             }
         ) { innerPadding ->
-            Surface(modifier = Modifier.padding(innerPadding)) {
-                when (currentScreen) {
-                    AppScreen.DASHBOARD -> DashboardScreen(
-                        viewModel = viewModel,
-                        onNavigateToMeritList = { navigateTo(AppScreen.MERIT_LIST) }
-                    )
-                    AppScreen.QUICK_EDIT -> QuickEditScreen(viewModel = viewModel)
-                    AppScreen.STUDENTS -> StudentsScreen(viewModel = viewModel)
-                    AppScreen.SUBJECTS -> SubjectsScreen(viewModel = viewModel)
-                    AppScreen.TABULATION -> TabulationScreen(
-                        viewModel = viewModel,
-                        onNavigateToMarksheet = { rollNumber -> 
-                            viewModel.onMarksheetSearchChanged(rollNumber.toString())
-                            navigateTo(AppScreen.MARKSHEET) 
+            Column(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
+                if (showClockWarning) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = "Clock warning",
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = "Your phone's date or time looks wrong. Fix it before entering marks.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = { viewModel.dismissClockWarning() }) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Dismiss clock warning",
+                                    tint = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
                         }
-                    )
-                    AppScreen.MARKSHEET -> MarksheetScreen(viewModel = viewModel)
-                    AppScreen.MERIT_LIST -> MeritListScreen(
-                        viewModel = viewModel,
-                        onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
-                    )
-                    AppScreen.YEAR_PICKER -> YearPickerScreen(
-                        onYearSelected = { year ->
-                            viewModel.selectYear(year.toString())
-                            if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
-                        }
-                    )
-                    AppScreen.TERM_PICKER -> TermPickerScreen(
-                        selectedYear = selectedYear.toIntOrNull() ?: 2026,
-                        onTermSelected = { term ->
-                            viewModel.selectTerm(term)
-                            if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
-                        },
-                        onBack = { 
-                            if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
-                        }
-                    )
-                    AppScreen.SETTINGS -> SettingsScreen(
-                        viewModel = viewModel,
-                        onNavigateToYearPicker = { navigateTo(AppScreen.YEAR_PICKER) },
-                        onNavigateToTermPicker = { navigateTo(AppScreen.TERM_PICKER) }
-                    )
+                    }
+                }
+                Surface(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when (currentScreen) {
+                        AppScreen.DASHBOARD -> DashboardScreen(
+                            viewModel = viewModel,
+                            onNavigateToMeritList = { navigateTo(AppScreen.MERIT_LIST) }
+                        )
+                        AppScreen.QUICK_EDIT -> QuickEditScreen(viewModel = viewModel)
+                        AppScreen.STUDENTS -> StudentsScreen(viewModel = viewModel)
+                        AppScreen.SUBJECTS -> SubjectsScreen(viewModel = viewModel)
+                        AppScreen.TABULATION -> TabulationScreen(
+                            viewModel = viewModel,
+                            onNavigateToMarksheet = { rollNumber -> 
+                                viewModel.onMarksheetSearchChanged(rollNumber.toString())
+                                navigateTo(AppScreen.MARKSHEET) 
+                            }
+                        )
+                        AppScreen.MARKSHEET -> MarksheetScreen(viewModel = viewModel)
+                        AppScreen.MERIT_LIST -> MeritListScreen(
+                            viewModel = viewModel,
+                            onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
+                        )
+                        AppScreen.YEAR_PICKER -> YearPickerScreen(
+                            years = availableYears,
+                            onYearSelected = { year ->
+                                viewModel.selectYear(year.toString())
+                                if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                            }
+                        )
+                        AppScreen.TERM_PICKER -> TermPickerScreen(
+                            selectedYear = selectedYear.toIntOrNull() ?: selectedYearInt,
+                            onTermSelected = { term ->
+                                viewModel.selectTerm(term)
+                                if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                            },
+                            onBack = { 
+                                if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                            }
+                        )
+                        AppScreen.SETTINGS -> SettingsScreen(
+                            viewModel = viewModel,
+                            onNavigateToYearPicker = { navigateTo(AppScreen.YEAR_PICKER) },
+                            onNavigateToTermPicker = { navigateTo(AppScreen.TERM_PICKER) }
+                        )
+                    }
                 }
             }
         }

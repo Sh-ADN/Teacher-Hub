@@ -29,6 +29,7 @@ fun TermPickerScreen(
         color = MaterialTheme.colorScheme.background
     ) {
         Scaffold(
+            contentWindowInsets = WindowInsets.systemBars,
             topBar = {
                 TopAppBar(
                     title = { Text(text = "${selectedYear.toBengaliNumerals()} শিক্ষাবর্ষ") },

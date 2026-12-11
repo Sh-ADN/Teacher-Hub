@@ -1,5 +1,8 @@
 package com.abutorab.teacher.hub.ui.screens
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -11,13 +14,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -26,18 +32,21 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.abutorab.teacher.hub.data.CalculationUtils
 import com.abutorab.teacher.hub.data.SubjectEntity
-import com.abutorab.teacher.hub.domain.PREDEFINED_SUBJECTS
 import com.abutorab.teacher.hub.domain.SubjectResult
-import com.abutorab.teacher.hub.domain.TabulationRow
 import com.abutorab.teacher.hub.domain.TeacherViewModel
+import com.abutorab.teacher.hub.domain.TabulationRow
+import com.abutorab.teacher.hub.pdf.MarksheetPdf
+import com.abutorab.teacher.hub.pdf.MarksheetRowSpec
+import com.abutorab.teacher.hub.pdf.buildMarksheetRows
+import com.abutorab.teacher.hub.pdf.formatMarksheetMark
+import com.abutorab.teacher.hub.pdf.formatMarksheetTotalMark
+import com.abutorab.teacher.hub.pdf.isMarksheetComponentFailed
 import com.abutorab.teacher.hub.util.NumeralFormat
-import kotlin.math.round
-
-private data class MarksheetRowSpec(
-    val displayName: String,
-    val subject: SubjectEntity?,
-    val subjectResult: SubjectResult?
-)
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -46,11 +55,102 @@ fun MarksheetScreen(viewModel: TeacherViewModel) {
     val marksheet by viewModel.searchedMarksheet.collectAsStateWithLifecycle()
     val allSubjectsRaw by viewModel.allSubjects.collectAsStateWithLifecycle()
     val selectedTerm by viewModel.selectedTerm.collectAsStateWithLifecycle()
+    val selectedYearInt by viewModel.selectedYearInt.collectAsStateWithLifecycle()
     val schoolName by viewModel.schoolName.collectAsStateWithLifecycle()
     val tabulationRows by viewModel.tabulationData.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
 
     var localQuery by remember(searchQuery) { mutableStateOf(searchQuery) }
+    var showMenu by remember { mutableStateOf(false) }
+    var pendingSingleRow by remember { mutableStateOf<TabulationRow?>(null) }
+    val exportProgressFlow = remember { MutableStateFlow<Pair<Int, Int>?>(null) }
+    val exportProgress by exportProgressFlow.collectAsStateWithLifecycle()
+
+    val createSinglePdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        val targetRow = pendingSingleRow ?: marksheet
+        pendingSingleRow = null
+        if (uri == null || targetRow == null) return@rememberLauncherForActivityResult
+
+        val subjectsSnapshot = allSubjectsRaw.toList()
+        val termSnapshot = selectedTerm
+        val yearSnapshot = selectedYearInt
+        val schoolNameSnapshot = schoolName
+
+        coroutineScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    MarksheetPdf.writeSingleMarksheetPdfToUri(
+                        context = context,
+                        uri = uri,
+                        row = targetRow,
+                        allSubjectsRaw = subjectsSnapshot,
+                        term = termSnapshot,
+                        year = yearSnapshot,
+                        schoolName = schoolNameSnapshot
+                    )
+                }
+                Toast.makeText(context, "PDF saved", Toast.LENGTH_SHORT).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(
+                    context,
+                    "Could not save PDF: ${e.message ?: "Write failed"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    val createAllPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val rowsSnapshot = tabulationRows.toList()
+        if (rowsSnapshot.isEmpty()) {
+            Toast.makeText(context, "No marksheets to export.", Toast.LENGTH_SHORT).show()
+            return@rememberLauncherForActivityResult
+        }
+        val subjectsSnapshot = allSubjectsRaw.toList()
+        val termSnapshot = selectedTerm
+        val yearSnapshot = selectedYearInt
+        val schoolNameSnapshot = schoolName
+
+        coroutineScope.launch {
+            exportProgressFlow.value = 0 to rowsSnapshot.size
+            try {
+                withContext(Dispatchers.IO) {
+                    MarksheetPdf.writeAllMarksheetsPdfToUri(
+                        context = context,
+                        uri = uri,
+                        rows = rowsSnapshot,
+                        allSubjectsRaw = subjectsSnapshot,
+                        term = termSnapshot,
+                        year = yearSnapshot,
+                        schoolName = schoolNameSnapshot,
+                        onProgress = { current, total ->
+                            exportProgressFlow.value = current to total
+                        }
+                    )
+                }
+                Toast.makeText(context, "PDF saved", Toast.LENGTH_SHORT).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(
+                    context,
+                    "Could not save PDF: ${e.message ?: "Write failed"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            } finally {
+                exportProgressFlow.value = null
+            }
+        }
+    }
 
     fun normalizeDigits(input: String): String {
         val bengali = charArrayOf('০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯')
@@ -162,7 +262,64 @@ fun MarksheetScreen(viewModel: TeacherViewModel) {
                 ) {
                     Icon(Icons.Default.ChevronRight, contentDescription = "Next Roll")
                 }
+
+                Box {
+                    IconButton(
+                        onClick = { showMenu = true },
+                        modifier = Modifier.testTag("marksheet_menu_button")
+                    ) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Marksheet menu")
+                    }
+                    DropdownMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Save this student as PDF") },
+                            enabled = marksheet != null && exportProgress == null,
+                            modifier = Modifier.testTag("save_single_marksheet_pdf"),
+                            onClick = {
+                                showMenu = false
+                                val currentMarksheet = marksheet ?: return@DropdownMenuItem
+                                pendingSingleRow = currentMarksheet
+                                createSinglePdfLauncher.launch(
+                                    "Marksheet-${currentMarksheet.student.rollNumber}-$selectedYearInt-$selectedTerm.pdf"
+                                )
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Save all students as PDF") },
+                            enabled = tabulationRows.isNotEmpty() && exportProgress == null,
+                            modifier = Modifier.testTag("save_all_marksheets_pdf"),
+                            onClick = {
+                                showMenu = false
+                                createAllPdfLauncher.launch(
+                                    "Marksheets-$selectedYearInt-$selectedTerm.pdf"
+                                )
+                            }
+                        )
+                    }
+                }
             }
+        }
+
+        exportProgress?.let { (done, total) ->
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("Exporting Marksheets PDF") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("Generating marksheet $done of $total...")
+                        LinearProgressIndicator(
+                            progress = {
+                                if (total > 0) done.toFloat() / total.toFloat() else 0f
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {}
+            )
         }
 
         if (marksheet != null) {
@@ -189,26 +346,7 @@ fun MarksheetCard(
     schoolName: String
 ) {
     val marksheetRows = remember(allSubjectsRaw, row) {
-        val predefinedIndexById = PREDEFINED_SUBJECTS.withIndex().associate { it.value.id to it.index }
-        val realRows: List<Pair<Int, MarksheetRowSpec>> = allSubjectsRaw.mapIndexed { fallbackIdx, subj ->
-            val predefinedIdx = predefinedIndexById[subj.id]
-            val orderKey = when {
-                predefinedIdx == null -> 23 + fallbackIdx
-                predefinedIdx <= 6 -> predefinedIdx
-                predefinedIdx <= 11 -> predefinedIdx + 1
-                else -> predefinedIdx + 2
-            }
-            val bengaliTitle = PREDEFINED_SUBJECTS.find { it.id == subj.id }?.bengaliTitle ?: subj.title
-            orderKey to MarksheetRowSpec(bengaliTitle, subj, row.results[subj.id])
-        }
-
-        val placeholderRows: List<Pair<Int, MarksheetRowSpec>> = listOf(
-            7 to MarksheetRowSpec("শরীর চর্চা ও চারুকারু", null, null),
-            13 to MarksheetRowSpec("কম্পিউটার", null, null),
-            22 to MarksheetRowSpec("কর্ম ও জীবন মুখী শিক্ষা", null, null)
-        )
-
-        (realRows + placeholderRows).sortedBy { it.first }.map { it.second }
+        buildMarksheetRows(allSubjectsRaw, row)
     }
 
     val isNoMarks = row.finalGrade == "-"
@@ -259,17 +397,34 @@ fun MarksheetCard(
                         value = CalculationUtils.formatMark(row.totalMarks),
                         localize = true
                     )
-                    SummaryStat(
-                        label = "GPA",
-                        value = if (isNoMarks) "-" else "%.2f".format(row.finalGpa),
-                        localize = false
-                    )
-                    SummaryStat(
-                        label = "Grade",
-                        value = if (row.failedSubjectCount > 0) "${row.failedSubjectCount}F" else row.finalGrade,
-                        valueColor = if (row.failedSubjectCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
-                        localize = false
-                    )
+                    if (row.isIncomplete) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                row.incompleteLabel,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                "GPA / Grade",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        SummaryStat(
+                            label = "GPA",
+                            value = if (isNoMarks) "-" else "%.2f".format(row.finalGpa),
+                            localize = false
+                        )
+                        SummaryStat(
+                            label = "Grade",
+                            value = if (row.failedSubjectCount > 0) "${row.failedSubjectCount}F" else row.finalGrade,
+                            valueColor = if (row.failedSubjectCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
+                            localize = false
+                        )
+                    }
                     SummaryStat(
                         label = "Rank",
                         value = if (row.meritPosition <= 0) "-" else row.meritPosition.toString(),
@@ -334,34 +489,34 @@ fun MarksheetCard(
                                     modifier = Modifier.weight(1f)
                                 )
                                 LedgerValueCell(
-                                    text = formatMark(sr?.activeMcq),
+                                    text = formatMarksheetMark(sr?.activeMcq),
                                     modifier = Modifier.width(42.dp),
-                                    color = if (isEntered && subj?.hasMcq == true && isComponentFailed(sr.activeMcq, subj.maxMcq, componentCount, isFailed)) {
+                                    color = if (isEntered && subj?.hasMcq == true && isMarksheetComponentFailed(sr.activeMcq, subj.maxMcq, componentCount, isFailed)) {
                                         MaterialTheme.colorScheme.error
                                     } else {
                                         MaterialTheme.colorScheme.onSurface
                                     }
                                 )
                                 LedgerValueCell(
-                                    text = formatMark(sr?.activeWritten),
+                                    text = formatMarksheetMark(sr?.activeWritten),
                                     modifier = Modifier.width(42.dp),
-                                    color = if (isEntered && subj?.hasWritten == true && isComponentFailed(sr.activeWritten, subj.maxWritten, componentCount, isFailed)) {
+                                    color = if (isEntered && subj?.hasWritten == true && isMarksheetComponentFailed(sr.activeWritten, subj.maxWritten, componentCount, isFailed)) {
                                         MaterialTheme.colorScheme.error
                                     } else {
                                         MaterialTheme.colorScheme.onSurface
                                     }
                                 )
                                 LedgerValueCell(
-                                    text = formatMark(sr?.activePractical),
+                                    text = formatMarksheetMark(sr?.activePractical),
                                     modifier = Modifier.width(42.dp),
-                                    color = if (isEntered && subj?.hasPractical == true && isComponentFailed(sr.activePractical, subj.maxPractical, componentCount, isFailed)) {
+                                    color = if (isEntered && subj?.hasPractical == true && isMarksheetComponentFailed(sr.activePractical, subj.maxPractical, componentCount, isFailed)) {
                                         MaterialTheme.colorScheme.error
                                     } else {
                                         MaterialTheme.colorScheme.onSurface
                                     }
                                 )
                                 LedgerValueCell(
-                                    text = formatTotalMark(sr),
+                                    text = formatMarksheetTotalMark(sr),
                                     modifier = Modifier.width(46.dp),
                                     color = if (isFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                                 )
@@ -453,25 +608,4 @@ private fun LedgerValueCell(
         textAlign = TextAlign.Center,
         modifier = modifier
     )
-}
-
-private fun formatMark(mark: Int?): String {
-    if (mark == null) return "-"
-    return mark.toString().padStart(2, '0')
-}
-
-private fun formatTotalMark(sr: SubjectResult?): String {
-    if (sr == null || !sr.isEntered) return "-"
-    return if (sr.total % 1.0 == 0.0) {
-        sr.total.toInt().toString().padStart(2, '0')
-    } else {
-        CalculationUtils.formatMark(sr.total)
-    }
-}
-
-private fun isComponentFailed(mark: Int?, max: Int?, componentCount: Int, subjectFailed: Boolean): Boolean {
-    if (max == null || max <= 0) return false
-    if (componentCount <= 1) return subjectFailed
-    val threshold = round(max / 3.0).toInt()
-    return (mark ?: 0) < threshold
 }

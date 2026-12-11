@@ -1,5 +1,7 @@
 package com.abutorab.teacher.hub.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -48,9 +50,27 @@ fun SettingsScreen(
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
     val hasFailedPush by viewModel.hasFailedPush.collectAsStateWithLifecycle()
     val wipeCheckState by viewModel.wipeCheckState.collectAsStateWithLifecycle()
-    
+    val lastBackupAt by viewModel.lastBackupAt.collectAsStateWithLifecycle()
+    val pendingBackupRestore by viewModel.pendingBackupRestore.collectAsStateWithLifecycle()
+
     val uriHandler = LocalUriHandler.current
     val context = androidx.compose.ui.platform.LocalContext.current
+
+    val createBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportBackupToUri(context, uri)
+        }
+    }
+
+    val openBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.previewBackupFromUri(context, uri)
+        }
+    }
 
     var showProfileDialog by remember { mutableStateOf(false) }
     var showResetSubjectsDialog by remember { mutableStateOf(false) }
@@ -165,13 +185,18 @@ fun SettingsScreen(
                                 Text("Unsynced local changes — tap Sync Now to upload", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                             }
                         } else {
-                            val statusText = if (status.changeCount != null) {
+                            val baseStatusText = if (status.changeCount != null) {
                                 val timeStr = android.text.format.DateFormat.format("HH:mm", status.timestamp).toString()
                                 val label = if (status.changeCount == 1) "change" else "changes"
                                 "Synced $timeStr - ${status.changeCount} $label"
                             } else {
                                 val dateStr = android.text.format.DateFormat.format("hh:mm a, dd MMM yyyy", status.timestamp).toString()
                                 "Last synced: $dateStr"
+                            }
+                            val statusText = if (status.parseFailureCount > 0) {
+                                "$baseStatusText (${status.parseFailureCount} cloud documents could not be read)"
+                            } else {
+                                baseStatusText
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -216,7 +241,7 @@ fun SettingsScreen(
                             onClick = { showSignOutDialog = true },
                             colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
                         ) {
-                            Icon(Icons.Default.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Sign Out")
                         }
@@ -483,7 +508,94 @@ fun SettingsScreen(
             }
         }
 
+        // 6. Backup & Restore
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = animatedSurface),
+            shape = RoundedCornerShape(16.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "Backup & Restore",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = animatedOnSurface
+                )
+                Text(
+                    "Save all students, subjects, and marks to a local JSON file you can keep anywhere, or restore from one later.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = animatedOnSurfaceVariant
+                )
+                val lastBackupLabel = if (lastBackupAt > 0L) {
+                    val dateStr = android.text.format.DateFormat.format("dd MMM yyyy, hh:mm a", lastBackupAt).toString()
+                    "Last backup: $dateStr"
+                } else {
+                    "Last backup: Never"
+                }
+                Text(
+                    text = lastBackupLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = animatedOnSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            val dateStamp = android.text.format.DateFormat.format("yyyy-MM-dd", System.currentTimeMillis()).toString()
+                            createBackupLauncher.launch("TeacherHub-backup-$dateStamp.json")
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Save backup")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            openBackupLauncher.launch(arrayOf("*/*"))
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Restore backup")
+                    }
+                }
+            }
+        }
+
         Spacer(Modifier.height(16.dp))
+    }
+
+    pendingBackupRestore?.let { backup ->
+        val dateStr = if (backup.exportedAt > 0L) {
+            android.text.format.DateFormat.format("dd MMM yyyy, hh:mm a", backup.exportedAt).toString()
+        } else {
+            "unknown date"
+        }
+        AlertDialog(
+            onDismissRequest = { viewModel.cancelRestoreBackup() },
+            title = { Text("Restore Backup?") },
+            text = {
+                Text(
+                    "Backup from $dateStr: ${backup.students.size} students, ${backup.marks.size} marks, ${backup.subjects.size} subjects. " +
+                        "Restoring adds missing records and replaces records that are older than the backup. Nothing is deleted."
+                )
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.confirmRestoreBackup() }) {
+                    Text("Restore")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.cancelRestoreBackup() }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     // Edit Profile Dialog
@@ -672,7 +784,7 @@ fun SettingsScreen(
     if (showSignOutDialog) {
         AlertDialog(
             onDismissRequest = { showSignOutDialog = false },
-            icon = { Icon(Icons.Default.Logout, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            icon = { Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
             title = { Text("Sign Out") },
             text = {
                 Text("Choose whether to keep offline data on this device or clear all local records before signing out.")

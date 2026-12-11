@@ -49,29 +49,6 @@ class ResultCalculationTest {
     }
 
     @Test
-    fun testSomonnitoCalculation() {
-        val ardhoMarks = listOf(
-            MarkEntity(rollNumber = 1, subjectId = "101", year = 2026, term = "ARDHOBARSHIK", written = 60)
-        )
-        val barshikMarks = listOf(
-            MarkEntity(rollNumber = 1, subjectId = "101", year = 2026, term = "BARSHIK", written = 80)
-        )
-
-        // 50% ardho (60) + 50% barshik (80) = 30 + 40 = 70
-        val somonnito = CalculationUtils.getSomonnitoMarks(
-            year = 2026,
-            rollNumber = 1,
-            subjectId = "101",
-            ardhoPercent = 50,
-            ardhoMarks = ardhoMarks,
-            barshikMarks = barshikMarks
-        )
-
-        assertEquals(70, somonnito?.written)
-        assertEquals("SOMONNITO", somonnito?.term)
-    }
-
-    @Test
     fun testExactSomonnitoCalculation() {
         val ardhoMarks = listOf(
             MarkEntity(rollNumber = 1, subjectId = "101", year = 2026, term = "ARDHOBARSHIK", written = 63)

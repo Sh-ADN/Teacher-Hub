@@ -14,6 +14,7 @@ import com.abutorab.teacher.hub.data.SubjectEntity
 import com.abutorab.teacher.hub.data.TeacherDatabase
 import com.abutorab.teacher.hub.data.TombstoneUtils
 import com.abutorab.teacher.hub.sync.SyncMergeEngine
+import com.abutorab.teacher.hub.sync.isClockSuspicious
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -204,5 +205,261 @@ class SyncAndMigrationTest {
         // Ignored/superseded tombstone for recreated Student 2 is pruned
         assertTrue(result.mergedTombstones.none { it.key == "2026_2" })
         assertEquals(listOf("2026_2"), result.cloudTombstoneKeysToDelete)
+    }
+
+    @Test
+    fun orphanCloudMarkIsExcludedLocallyAndNotDeletedFromCloud() {
+        val orphanMark = MarkEntity(
+            rollNumber = 99,
+            subjectId = "101",
+            written = 65,
+            year = 2026,
+            term = "ARDHOBARSHIK",
+            updatedAt = 250L
+        )
+
+        val result = SyncMergeEngine.merge(
+            cloudStudentsById = emptyMap(),
+            cloudSubjectsById = mapOf(
+                "101" to SubjectEntity(
+                    id = "101",
+                    title = "Bangla 1st Paper",
+                    maxMarks = 100,
+                    passMarks = 33,
+                    hasMcq = false,
+                    maxMcq = 0,
+                    hasWritten = true,
+                    maxWritten = 100,
+                    hasPractical = false,
+                    maxPractical = 0,
+                    updatedAt = 100L
+                )
+            ),
+            cloudMarksById = mapOf("2026_ARDHOBARSHIK_99_101" to orphanMark),
+            cloudTombstonesByKey = emptyMap(),
+            localStudents = emptyList(),
+            localSubjects = emptyList(),
+            localMarks = emptyList(),
+            localTombstones = emptyList()
+        )
+
+        // Not shown locally (no student record), and NOT deleted from cloud (no tombstone)
+        assertTrue(result.mergedMarks.isEmpty())
+        assertTrue(result.cloudMarkIdsToDelete.isEmpty())
+    }
+
+    @Test
+    fun tombstonedMarkIsDeletedLocallyAndFromCloud() {
+        val student = StudentEntity(rollNumber = 1, name = "Rahim", year = 2026, updatedAt = 200L)
+        val subject = SubjectEntity(
+            id = "101",
+            title = "Bangla 1st Paper",
+            maxMarks = 100,
+            passMarks = 33,
+            hasMcq = false,
+            maxMcq = 0,
+            hasWritten = true,
+            maxWritten = 100,
+            hasPractical = false,
+            maxPractical = 0,
+            updatedAt = 200L
+        )
+        val cloudMark = MarkEntity(
+            rollNumber = 1,
+            subjectId = "101",
+            written = 70,
+            year = 2026,
+            term = "ARDHOBARSHIK",
+            updatedAt = 100L
+        )
+        val markKey = "2026_ARDHOBARSHIK_1_101"
+        val tombstone = DeletedRecordEntity(
+            key = markKey,
+            type = TombstoneUtils.TYPE_MARK,
+            deletedAt = 300L
+        )
+
+        val result = SyncMergeEngine.merge(
+            cloudStudentsById = mapOf("2026_1" to student),
+            cloudSubjectsById = mapOf("101" to subject),
+            cloudMarksById = mapOf(markKey to cloudMark),
+            cloudTombstonesByKey = mapOf(markKey to tombstone),
+            localStudents = listOf(student),
+            localSubjects = listOf(subject),
+            localMarks = emptyList(),
+            localTombstones = emptyList()
+        )
+
+        assertTrue(result.mergedMarks.isEmpty())
+        assertEquals(listOf(markKey), result.cloudMarkIdsToDelete)
+        assertTrue(result.cloudStudentIdsToDelete.isEmpty())
+        assertTrue(result.cloudSubjectIdsToDelete.isEmpty())
+    }
+
+    @Test
+    fun isClockSuspiciousReturnsTrueWhenTwoDaysBehind() {
+        val newestSeen = 1_700_000_000_000L
+        val twoDaysBehind = newestSeen - (2L * 24L * 60L * 60L * 1000L)
+
+        assertTrue(isClockSuspicious(now = twoDaysBehind, newestTimeSeen = newestSeen))
+    }
+
+    @Test
+    fun isClockSuspiciousReturnsFalseForOneHourBehindAndFutureClock() {
+        val newestSeen = 1_700_000_000_000L
+        val oneHourBehind = newestSeen - (60L * 60L * 1000L)
+        val twoDaysAhead = newestSeen + (2L * 24L * 60L * 60L * 1000L)
+
+        assertFalse(isClockSuspicious(now = oneHourBehind, newestTimeSeen = newestSeen))
+        assertFalse(isClockSuspicious(now = newestSeen, newestTimeSeen = newestSeen))
+        assertFalse(isClockSuspicious(now = twoDaysAhead, newestTimeSeen = newestSeen))
+        assertFalse(isClockSuspicious(now = 1_000L, newestTimeSeen = 0L))
+    }
+
+    @Test
+    fun incrementalMergeAppliesNewerCloudChange() {
+        val localStudent = StudentEntity(rollNumber = 1, name = "Old Local", year = 2026, updatedAt = 1_000_000L)
+        val cloudStudent = StudentEntity(rollNumber = 1, name = "Newer Cloud", year = 2026, updatedAt = 2_000_000L)
+
+        val result = SyncMergeEngine.mergeIncremental(
+            pulledCloudStudentsById = mapOf("2026_1" to cloudStudent),
+            pulledCloudSubjectsById = emptyMap(),
+            pulledCloudMarksById = emptyMap(),
+            pulledCloudTombstonesByKey = emptyMap(),
+            localStudents = listOf(localStudent),
+            localSubjects = emptyList(),
+            localMarks = emptyList(),
+            localTombstones = emptyList(),
+            lastPushTime = 1_500_000L
+        )
+
+        assertEquals(listOf(cloudStudent), result.mergedStudents)
+        assertTrue(result.studentsToPush.isEmpty())
+    }
+
+    @Test
+    fun incrementalMergeSelectsDirtyLocalChangeMissingFromCloudForPush() {
+        val lastPushTime = 1_000_000L
+        val dirtyLocal = StudentEntity(rollNumber = 1, name = "Edited Locally", year = 2026, updatedAt = 900_000L)
+        val oldUntouchedLocal = StudentEntity(rollNumber = 2, name = "Old Local", year = 2026, updatedAt = 500_000L)
+
+        val result = SyncMergeEngine.mergeIncremental(
+            pulledCloudStudentsById = emptyMap(),
+            pulledCloudSubjectsById = emptyMap(),
+            pulledCloudMarksById = emptyMap(),
+            pulledCloudTombstonesByKey = emptyMap(),
+            localStudents = listOf(dirtyLocal, oldUntouchedLocal),
+            localSubjects = emptyList(),
+            localMarks = emptyList(),
+            localTombstones = emptyList(),
+            lastPushTime = lastPushTime
+        )
+
+        assertEquals(listOf(dirtyLocal), result.studentsToPush)
+        assertEquals(2, result.mergedStudents.size)
+    }
+
+    @Test
+    fun incrementalMergeDoesNotPushIdenticalDocument() {
+        val lastPushTime = 1_000_000L
+        val student = StudentEntity(rollNumber = 1, name = "Same", year = 2026, updatedAt = 950_000L)
+
+        val result = SyncMergeEngine.mergeIncremental(
+            pulledCloudStudentsById = mapOf("2026_1" to student.copy()),
+            pulledCloudSubjectsById = emptyMap(),
+            pulledCloudMarksById = emptyMap(),
+            pulledCloudTombstonesByKey = emptyMap(),
+            localStudents = listOf(student),
+            localSubjects = emptyList(),
+            localMarks = emptyList(),
+            localTombstones = emptyList(),
+            lastPushTime = lastPushTime
+        )
+
+        assertTrue(result.studentsToPush.isEmpty())
+    }
+
+    @Test
+    fun incrementalMergeAppliesPulledTombstoneToRemoveLocalRecord() {
+        val localStudent = StudentEntity(rollNumber = 1, name = "Rahim", year = 2026, updatedAt = 200_000L)
+        val localMark = MarkEntity(rollNumber = 1, subjectId = "101", written = 80, year = 2026, term = "ARDHOBARSHIK", updatedAt = 200_000L)
+        val pulledTombstone = DeletedRecordEntity(key = "2026_1", type = TombstoneUtils.TYPE_STUDENT, deletedAt = 500_000L)
+
+        val result = SyncMergeEngine.mergeIncremental(
+            pulledCloudStudentsById = emptyMap(),
+            pulledCloudSubjectsById = emptyMap(),
+            pulledCloudMarksById = emptyMap(),
+            pulledCloudTombstonesByKey = mapOf("2026_1" to pulledTombstone),
+            localStudents = listOf(localStudent),
+            localSubjects = emptyList(),
+            localMarks = listOf(localMark),
+            localTombstones = emptyList(),
+            lastPushTime = 400_000L
+        )
+
+        assertTrue(result.mergedStudents.isEmpty())
+        assertTrue(result.mergedMarks.isEmpty())
+        assertEquals(listOf(pulledTombstone), result.mergedTombstones)
+    }
+
+    @Test
+    fun incrementalMergeDoesNotLetOlderCloudCopyOverwriteNewerLocal() {
+        val lastPushTime = 1_000_000L
+        val newerLocal = StudentEntity(rollNumber = 1, name = "Newer Local", year = 2026, updatedAt = 950_000L)
+        val olderCloud = StudentEntity(rollNumber = 1, name = "Older Cloud", year = 2026, updatedAt = 800_000L)
+
+        val result = SyncMergeEngine.mergeIncremental(
+            pulledCloudStudentsById = mapOf("2026_1" to olderCloud),
+            pulledCloudSubjectsById = emptyMap(),
+            pulledCloudMarksById = emptyMap(),
+            pulledCloudTombstonesByKey = emptyMap(),
+            localStudents = listOf(newerLocal),
+            localSubjects = emptyList(),
+            localMarks = emptyList(),
+            localTombstones = emptyList(),
+            lastPushTime = lastPushTime
+        )
+
+        assertEquals(listOf(newerLocal), result.mergedStudents)
+        assertEquals(listOf(newerLocal), result.studentsToPush)
+    }
+
+    @Test
+    fun incrementalMergeDeletesNothingWhenAbsentFromPulledSet() {
+        val localStudent = StudentEntity(rollNumber = 1, name = "Rahim", year = 2026, updatedAt = 100L)
+        val localSubject = SubjectEntity(
+            id = "101",
+            title = "Bangla 1st Paper",
+            maxMarks = 100,
+            passMarks = 33,
+            hasMcq = false,
+            maxMcq = 0,
+            hasWritten = true,
+            maxWritten = 100,
+            hasPractical = false,
+            maxPractical = 0,
+            updatedAt = 100L
+        )
+        val localMark = MarkEntity(rollNumber = 1, subjectId = "101", written = 75, year = 2026, term = "ARDHOBARSHIK", updatedAt = 100L)
+
+        val result = SyncMergeEngine.mergeIncremental(
+            pulledCloudStudentsById = emptyMap(),
+            pulledCloudSubjectsById = emptyMap(),
+            pulledCloudMarksById = emptyMap(),
+            pulledCloudTombstonesByKey = emptyMap(),
+            localStudents = listOf(localStudent),
+            localSubjects = listOf(localSubject),
+            localMarks = listOf(localMark),
+            localTombstones = emptyList(),
+            lastPushTime = 1_000_000L
+        )
+
+        assertEquals(listOf(localStudent), result.mergedStudents)
+        assertEquals(listOf(localSubject), result.mergedSubjects)
+        assertEquals(listOf(localMark), result.mergedMarks)
+        assertTrue(result.cloudStudentIdsToDelete.isEmpty())
+        assertTrue(result.cloudSubjectIdsToDelete.isEmpty())
+        assertTrue(result.cloudMarkIdsToDelete.isEmpty())
+        assertTrue(result.cloudTombstoneKeysToDelete.isEmpty())
     }
 }

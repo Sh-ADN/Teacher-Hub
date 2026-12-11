@@ -35,8 +35,11 @@ fun DashboardScreen(viewModel: TeacherViewModel, onNavigateToMeritList: () -> Un
     val allSubjectsRaw by viewModel.allSubjects.collectAsStateWithLifecycle()
 
     val totalStudents = tabulationData.size
+    val incompleteCount = remember(tabulationData) {
+        tabulationData.count { it.isIncomplete }
+    }
     val evaluatedStudents = remember(tabulationData) {
-        tabulationData.filter { it.finalGrade != "-" }
+        tabulationData.filter { !it.isIncomplete && it.finalGrade != "-" }
     }
     val totalPassed = remember(evaluatedStudents) { evaluatedStudents.count { it.failedSubjectCount == 0 } }
     val totalFailed = remember(evaluatedStudents) { evaluatedStudents.count { it.failedSubjectCount > 0 } }
@@ -130,12 +133,25 @@ fun DashboardScreen(viewModel: TeacherViewModel, onNavigateToMeritList: () -> Un
                         StatCard("Highest Mark", CalculationUtils.formatMark(highestMark), Modifier.weight(1f))
                         StatCard("Class Avg GPA", "%.2f".format(classAvgGpa), Modifier.weight(1f))
                     }
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Incomplete: $incompleteCount",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 16.dp)
+                        )
+                    }
                 }
             }
             if (totalStudents > evaluatedStudents.size) {
                 item {
                     Text(
-                        "${totalStudents - evaluatedStudents.size} student(s) not yet graded — excluded from the stats above",
+                        "${totalStudents - evaluatedStudents.size} student(s) incomplete or not yet graded — excluded from the stats above",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

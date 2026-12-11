@@ -1,11 +1,14 @@
 package com.abutorab.teacher.hub.sync
 
+import android.util.Log
 import com.abutorab.teacher.hub.data.AppRepository
 import com.abutorab.teacher.hub.data.DeletedRecordEntity
 import com.abutorab.teacher.hub.data.MarkEntity
 import com.abutorab.teacher.hub.data.StudentEntity
 import com.abutorab.teacher.hub.data.SubjectEntity
 import com.abutorab.teacher.hub.data.TombstoneUtils
+import com.abutorab.teacher.hub.domain.RollChangeResult
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -20,7 +23,11 @@ import java.net.UnknownHostException
 sealed class SyncStatus {
     data object Idle : SyncStatus()
     data object Syncing : SyncStatus()
-    data class Synced(val timestamp: Long, val changeCount: Int? = null) : SyncStatus()
+    data class Synced(
+        val timestamp: Long,
+        val changeCount: Int? = null,
+        val parseFailureCount: Int = 0
+    ) : SyncStatus()
     data class Offline(val message: String = "Offline - will upload later") : SyncStatus()
     data class Error(val message: String) : SyncStatus()
 }
@@ -50,38 +57,66 @@ private sealed interface SyncAction {
     data class DeleteAction(val ref: com.google.firebase.firestore.DocumentReference) : SyncAction
 }
 
+data class IncrementalSyncOutcome(
+    val changeCount: Int,
+    val newPullCursor: Long,
+    val syncStartTime: Long,
+    val newestTimeSeen: Long,
+    val parseFailureCount: Int = 0
+)
+
 class SyncManager(private val repository: AppRepository) {
     private val firestore = FirebaseFirestore.getInstance()
 
+    @Volatile
+    var lastSyncNewestTimeSeen: Long = 0L
+        private set
+
+    @Volatile
+    var lastFullSyncMergedNewestTime: Long = 0L
+        private set
+
+    @Volatile
+    var lastSyncParseFailures: Int = 0
+        private set
+
     companion object {
+        private const val TAG = "SyncManager"
         private const val SINGLE_PUSH_TIMEOUT_MS = 20_000L
         private const val FULL_SYNC_TIMEOUT_MS = 30_000L
+        private const val CURSOR_OVERLAP_MS = 300_000L
     }
 
-    suspend fun hasCloudData(uid: String): Result<Boolean> {
+    private fun <T> parseCloudDoc(
+        doc: DocumentSnapshot,
+        clazz: Class<T>,
+        onFailure: () -> Unit
+    ): T? {
         return try {
-            val userDocRef = firestore.collection("users").document(uid)
-            val sTask = userDocRef.collection("students").limit(1).get()
-            val mTask = userDocRef.collection("marks").limit(1).get()
-            val subTask = userDocRef.collection("subjects").limit(1).get()
-
-            val sSnap = withTimeout(FULL_SYNC_TIMEOUT_MS) { sTask.await() }
-            val mSnap = withTimeout(FULL_SYNC_TIMEOUT_MS) { mTask.await() }
-            val subSnap = withTimeout(FULL_SYNC_TIMEOUT_MS) { subTask.await() }
-
-            val hasAny = !sSnap.isEmpty || !mSnap.isEmpty || !subSnap.isEmpty
-            Result.success(hasAny)
-        } catch (e: TimeoutCancellationException) {
-            Result.failure(e)
-        } catch (e: CancellationException) {
-            throw e
+            val parsed = doc.toObject(clazz)
+            if (parsed == null) {
+                onFailure()
+                Log.e(TAG, "Parse cloud ${clazz.simpleName} failed: NullDocument")
+            }
+            parsed
         } catch (e: Exception) {
-            Result.failure(e)
+            onFailure()
+            Log.e(TAG, "Parse cloud ${clazz.simpleName} failed: ${e.javaClass.simpleName}")
+            null
         }
     }
 
     suspend fun hasLocalData(): Boolean {
         return repository.getStudentCountGlobal() > 0 || repository.allMarksGlobal.first().isNotEmpty()
+    }
+
+    suspend fun getLocalNewestTimestamp(): Long {
+        return findNewestTimestamp(
+            students = repository.allStudentsGlobal.first(),
+            subjects = repository.allSubjects.first(),
+            marks = repository.allMarksGlobal.first(),
+            tombstones = repository.getAllDeletedRecordsOnce()
+        )
     }
 
     suspend fun autoMergeWithCloud(uid: String): Result<Int> {
@@ -102,25 +137,33 @@ class SyncManager(private val repository: AppRepository) {
                 userDocRef.collection("tombstones").get().await()
             }
 
+            var parseFailureCount = 0
             val cloudStudentsById = mutableMapOf<String, StudentEntity>()
             cloudStudentsSnap.documents.forEach { doc ->
-                doc.toObject(StudentEntity::class.java)?.let { cloudStudentsById[doc.id] = it }
+                parseCloudDoc(doc, StudentEntity::class.java) { parseFailureCount++ }?.let {
+                    cloudStudentsById[doc.id] = it
+                }
             }
             val cloudSubjectsById = mutableMapOf<String, SubjectEntity>()
             cloudSubjectsSnap.documents.forEach { doc ->
-                doc.toObject(SubjectEntity::class.java)?.let { cloudSubjectsById[doc.id] = it }
+                parseCloudDoc(doc, SubjectEntity::class.java) { parseFailureCount++ }?.let {
+                    cloudSubjectsById[doc.id] = it
+                }
             }
             val cloudMarksById = mutableMapOf<String, MarkEntity>()
             cloudMarksSnap.documents.forEach { doc ->
-                doc.toObject(MarkEntity::class.java)?.let { cloudMarksById[doc.id] = it }
+                parseCloudDoc(doc, MarkEntity::class.java) { parseFailureCount++ }?.let {
+                    cloudMarksById[doc.id] = it
+                }
             }
             val cloudTombstonesByKey = mutableMapOf<String, DeletedRecordEntity>()
             cloudTombstonesSnap.documents.forEach { doc ->
-                doc.toObject(DeletedRecordEntity::class.java)?.let { parsed ->
+                parseCloudDoc(doc, DeletedRecordEntity::class.java) { parseFailureCount++ }?.let { parsed ->
                     val normalized = if (parsed.key.isBlank()) parsed.copy(key = doc.id) else parsed
                     cloudTombstonesByKey[normalized.key] = normalized
                 }
             }
+            lastSyncParseFailures = parseFailureCount
 
             // 2. Fetch current local data and local tombstones
             val localStudents = repository.allStudentsGlobal.first()
@@ -139,6 +182,8 @@ class SyncManager(private val repository: AppRepository) {
                 localMarks = localMarks,
                 localTombstones = localTombstones
             )
+            lastSyncNewestTimeSeen = merged.newestTimeSeen
+            lastFullSyncMergedNewestTime = merged.mergedNewestTimeSeen
 
             val localStudentsSet = localStudents.toSet()
             val localSubjectsSet = localSubjects.toSet()
@@ -248,72 +293,175 @@ class SyncManager(private val repository: AppRepository) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e(TAG, "Full sync failed: ${e.javaClass.simpleName}")
             Result.failure(e)
         }
     }
 
-    suspend fun pushAllToCloud(uid: String, deleteMissingFromCloud: Boolean = false): Result<Unit> {
+    suspend fun incrementalSync(
+        uid: String,
+        pullCursor: Long = 0L,
+        lastPushTime: Long = 0L
+    ): Result<IncrementalSyncOutcome> {
         return try {
+            val syncStartTime = System.currentTimeMillis()
+            val pullThreshold = pullCursor - CURSOR_OVERLAP_MS
             val userDocRef = firestore.collection("users").document(uid)
 
-            val students = repository.allStudentsGlobal.first()
-            val subjects = repository.allSubjects.first()
-            val marks = repository.allMarksGlobal.first()
-            val tombstones = repository.getAllDeletedRecordsOnce()
+            // 1. Pull only cloud records updated/deleted since pullCursor - 5 minutes
+            val cloudStudentsSnap = withTimeout(FULL_SYNC_TIMEOUT_MS) {
+                userDocRef.collection("students")
+                    .whereGreaterThan("updatedAt", pullThreshold)
+                    .get()
+                    .await()
+            }
+            val cloudSubjectsSnap = withTimeout(FULL_SYNC_TIMEOUT_MS) {
+                userDocRef.collection("subjects")
+                    .whereGreaterThan("updatedAt", pullThreshold)
+                    .get()
+                    .await()
+            }
+            val cloudMarksSnap = withTimeout(FULL_SYNC_TIMEOUT_MS) {
+                userDocRef.collection("marks")
+                    .whereGreaterThan("updatedAt", pullThreshold)
+                    .get()
+                    .await()
+            }
+            val cloudTombstonesSnap = withTimeout(FULL_SYNC_TIMEOUT_MS) {
+                userDocRef.collection("tombstones")
+                    .whereGreaterThan("deletedAt", pullThreshold)
+                    .get()
+                    .await()
+            }
 
+            var parseFailureCount = 0
+            val pulledStudentsById = mutableMapOf<String, StudentEntity>()
+            cloudStudentsSnap.documents.forEach { doc ->
+                parseCloudDoc(doc, StudentEntity::class.java) { parseFailureCount++ }?.let {
+                    pulledStudentsById[doc.id] = it
+                }
+            }
+            val pulledSubjectsById = mutableMapOf<String, SubjectEntity>()
+            cloudSubjectsSnap.documents.forEach { doc ->
+                parseCloudDoc(doc, SubjectEntity::class.java) { parseFailureCount++ }?.let {
+                    pulledSubjectsById[doc.id] = it
+                }
+            }
+            val pulledMarksById = mutableMapOf<String, MarkEntity>()
+            cloudMarksSnap.documents.forEach { doc ->
+                parseCloudDoc(doc, MarkEntity::class.java) { parseFailureCount++ }?.let {
+                    pulledMarksById[doc.id] = it
+                }
+            }
+            val pulledTombstonesByKey = mutableMapOf<String, DeletedRecordEntity>()
+            cloudTombstonesSnap.documents.forEach { doc ->
+                parseCloudDoc(doc, DeletedRecordEntity::class.java) { parseFailureCount++ }?.let { parsed ->
+                    val normalized = if (parsed.key.isBlank()) parsed.copy(key = doc.id) else parsed
+                    pulledTombstonesByKey[normalized.key] = normalized
+                }
+            }
+            lastSyncParseFailures = parseFailureCount
+
+            val pulledNewestTimeSeen = findNewestTimestamp(
+                students = pulledStudentsById.values,
+                subjects = pulledSubjectsById.values,
+                marks = pulledMarksById.values,
+                tombstones = pulledTombstonesByKey.values
+            )
+
+            // 2. Fetch local records and tombstones
+            val localStudents = repository.allStudentsGlobal.first()
+            val localSubjects = repository.allSubjects.first()
+            val localMarks = repository.allMarksGlobal.first()
+            val localTombstones = repository.getAllDeletedRecordsOnce()
+
+            // 3. Merge pulled changes with local state and select dirty local changes to push
+            val merged = SyncMergeEngine.mergeIncremental(
+                pulledCloudStudentsById = pulledStudentsById,
+                pulledCloudSubjectsById = pulledSubjectsById,
+                pulledCloudMarksById = pulledMarksById,
+                pulledCloudTombstonesByKey = pulledTombstonesByKey,
+                localStudents = localStudents,
+                localSubjects = localSubjects,
+                localMarks = localMarks,
+                localTombstones = localTombstones,
+                lastPushTime = lastPushTime
+            )
+            lastSyncNewestTimeSeen = merged.newestTimeSeen
+
+            val localStudentsSet = localStudents.toSet()
+            val localSubjectsSet = localSubjects.toSet()
+            val localMarksSet = localMarks.toSet()
+            val localTombstonesSet = localTombstones.toSet()
+
+            val mergedStudentsSet = merged.mergedStudents.toSet()
+            val mergedSubjectsSet = merged.mergedSubjects.toSet()
+            val mergedMarksSet = merged.mergedMarks.toSet()
+            val mergedTombstonesSet = merged.mergedTombstones.toSet()
+
+            val mergedStudentKeys = merged.mergedStudents.map { it.rollNumber to it.year }.toSet()
+            val mergedSubjectIds = merged.mergedSubjects.map { it.id }.toSet()
+            val mergedMarkKeys = merged.mergedMarks.map {
+                TombstoneUtils.markKey(it.year, it.term, it.rollNumber, it.subjectId)
+            }.toSet()
+
+            val localDeletedCount =
+                localStudents.count { (it.rollNumber to it.year) !in mergedStudentKeys } +
+                    localSubjects.count { it.id !in mergedSubjectIds } +
+                    localMarks.count {
+                        TombstoneUtils.markKey(it.year, it.term, it.rollNumber, it.subjectId) !in mergedMarkKeys
+                    }
+
+            val localAddedOrUpdatedCount =
+                (mergedStudentsSet - localStudentsSet).size +
+                    (mergedSubjectsSet - localSubjectsSet).size +
+                    (mergedMarksSet - localMarksSet).size
+
+            val localDiffCount = localAddedOrUpdatedCount + localDeletedCount
+
+            val localDataChanged =
+                mergedStudentsSet != localStudentsSet ||
+                    mergedSubjectsSet != localSubjectsSet ||
+                    mergedMarksSet != localMarksSet
+            val tombstonesChanged = mergedTombstonesSet != localTombstonesSet
+
+            // 4. Update local Room database only if merged state differs from local data
+            if (tombstonesChanged) {
+                repository.replaceDeletedRecords(merged.mergedTombstones)
+            }
+            if (localDataChanged) {
+                repository.replaceAllData(merged.mergedSubjects, merged.mergedStudents, merged.mergedMarks)
+            }
+
+            // 5. Push only dirty local documents missing/different from pulled cloud copies, and tombstone-killed deletes
             val actions = mutableListOf<SyncAction>()
-
-            students.forEach { student ->
-                val ref = userDocRef.collection("students").document(TombstoneUtils.studentKey(student.year, student.rollNumber))
-                actions.add(SyncAction.SetAction(ref, student))
+            merged.studentsToPush.forEach { student ->
+                val docId = TombstoneUtils.studentKey(student.year, student.rollNumber)
+                actions.add(SyncAction.SetAction(userDocRef.collection("students").document(docId), student))
+            }
+            merged.subjectsToPush.forEach { subject ->
+                val docId = TombstoneUtils.subjectKey(subject.id)
+                actions.add(SyncAction.SetAction(userDocRef.collection("subjects").document(docId), subject))
+            }
+            merged.marksToPush.forEach { mark ->
+                val docId = TombstoneUtils.markKey(mark.year, mark.term, mark.rollNumber, mark.subjectId)
+                actions.add(SyncAction.SetAction(userDocRef.collection("marks").document(docId), mark))
+            }
+            merged.tombstonesToPush.forEach { tombstone ->
+                actions.add(SyncAction.SetAction(userDocRef.collection("tombstones").document(tombstone.key), tombstone))
             }
 
-            subjects.forEach { subject ->
-                val ref = userDocRef.collection("subjects").document(TombstoneUtils.subjectKey(subject.id))
-                actions.add(SyncAction.SetAction(ref, subject))
+            merged.cloudStudentIdsToDelete.forEach { docId ->
+                actions.add(SyncAction.DeleteAction(userDocRef.collection("students").document(docId)))
             }
-
-            marks.forEach { mark ->
-                val ref = userDocRef.collection("marks").document(TombstoneUtils.markKey(mark.year, mark.term, mark.rollNumber, mark.subjectId))
-                actions.add(SyncAction.SetAction(ref, mark))
+            merged.cloudSubjectIdsToDelete.forEach { docId ->
+                actions.add(SyncAction.DeleteAction(userDocRef.collection("subjects").document(docId)))
             }
-
-            tombstones.forEach { tombstone ->
-                val ref = userDocRef.collection("tombstones").document(tombstone.key)
-                actions.add(SyncAction.SetAction(ref, tombstone))
+            merged.cloudMarkIdsToDelete.forEach { docId ->
+                actions.add(SyncAction.DeleteAction(userDocRef.collection("marks").document(docId)))
             }
-
-            if (deleteMissingFromCloud) {
-                val localStudentIds = students.map { TombstoneUtils.studentKey(it.year, it.rollNumber) }.toSet()
-                val localSubjectIds = subjects.map { TombstoneUtils.subjectKey(it.id) }.toSet()
-                val localMarkIds = marks.map { TombstoneUtils.markKey(it.year, it.term, it.rollNumber, it.subjectId) }.toSet()
-
-                val cloudStudentsSnap = withTimeout(FULL_SYNC_TIMEOUT_MS) {
-                    userDocRef.collection("students").get().await()
-                }
-                val cloudSubjectsSnap = withTimeout(FULL_SYNC_TIMEOUT_MS) {
-                    userDocRef.collection("subjects").get().await()
-                }
-                val cloudMarksSnap = withTimeout(FULL_SYNC_TIMEOUT_MS) {
-                    userDocRef.collection("marks").get().await()
-                }
-
-                cloudStudentsSnap.documents.forEach { doc ->
-                    if (doc.id !in localStudentIds) {
-                        actions.add(SyncAction.DeleteAction(doc.reference))
-                    }
-                }
-                cloudSubjectsSnap.documents.forEach { doc ->
-                    if (doc.id !in localSubjectIds) {
-                        actions.add(SyncAction.DeleteAction(doc.reference))
-                    }
-                }
-                cloudMarksSnap.documents.forEach { doc ->
-                    if (doc.id !in localMarkIds) {
-                        actions.add(SyncAction.DeleteAction(doc.reference))
-                    }
-                }
+            merged.cloudTombstoneKeysToDelete.forEach { key ->
+                actions.add(SyncAction.DeleteAction(userDocRef.collection("tombstones").document(key)))
             }
 
             for (chunk in actions.chunked(400)) {
@@ -327,92 +475,21 @@ class SyncManager(private val repository: AppRepository) {
                 withTimeout(FULL_SYNC_TIMEOUT_MS) { batch.commit().await() }
             }
 
-            Result.success(Unit)
+            Result.success(
+                IncrementalSyncOutcome(
+                    changeCount = actions.size + localDiffCount,
+                    newPullCursor = maxOf(pullCursor, pulledNewestTimeSeen),
+                    syncStartTime = syncStartTime,
+                    newestTimeSeen = merged.newestTimeSeen,
+                    parseFailureCount = parseFailureCount
+                )
+            )
         } catch (e: TimeoutCancellationException) {
             Result.failure(e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            e.printStackTrace()
-            Result.failure(e)
-        }
-    }
-
-    suspend fun pushSubjectsOnly(uid: String, subjects: List<SubjectEntity>): Result<Unit> {
-        return try {
-            val userDocRef = firestore.collection("users").document(uid)
-            for (chunk in subjects.chunked(400)) {
-                val batch = firestore.batch()
-                for (subject in chunk) {
-                    val ref = userDocRef.collection("subjects").document(subject.id)
-                    batch.set(ref, subject)
-                }
-                withTimeout(SINGLE_PUSH_TIMEOUT_MS) { batch.commit().await() }
-            }
-            Result.success(Unit)
-        } catch (e: TimeoutCancellationException) {
-            Result.failure(e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            e.printStackTrace()
-            Result.failure(e)
-        }
-    }
-
-    suspend fun pushStudentsOnly(uid: String, students: List<StudentEntity>): Result<Unit> {
-        return try {
-            val userDocRef = firestore.collection("users").document(uid)
-            for (chunk in students.chunked(400)) {
-                val batch = firestore.batch()
-                for (student in chunk) {
-                    val ref = userDocRef.collection("students").document(TombstoneUtils.studentKey(student.year, student.rollNumber))
-                    batch.set(ref, student)
-                }
-                withTimeout(SINGLE_PUSH_TIMEOUT_MS) { batch.commit().await() }
-            }
-            Result.success(Unit)
-        } catch (e: TimeoutCancellationException) {
-            Result.failure(e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            e.printStackTrace()
-            Result.failure(e)
-        }
-    }
-
-    suspend fun pullAllFromCloud(uid: String): Result<Unit> {
-        return try {
-            val userDocRef = firestore.collection("users").document(uid)
-
-            val studentsSnapshot = withTimeout(FULL_SYNC_TIMEOUT_MS) {
-                userDocRef.collection("students").get().await()
-            }
-            val subjectsSnapshot = withTimeout(FULL_SYNC_TIMEOUT_MS) {
-                userDocRef.collection("subjects").get().await()
-            }
-            val marksSnapshot = withTimeout(FULL_SYNC_TIMEOUT_MS) {
-                userDocRef.collection("marks").get().await()
-            }
-
-            val students = studentsSnapshot.documents.mapNotNull { it.toObject(StudentEntity::class.java) }
-            val subjects = subjectsSnapshot.documents.mapNotNull { it.toObject(SubjectEntity::class.java) }
-            val marks = marksSnapshot.documents.mapNotNull { it.toObject(MarkEntity::class.java) }
-
-            val studentKeys = students.map { it.rollNumber to it.year }.toSet()
-            val filteredMarks = marks.filter { (it.rollNumber to it.year) in studentKeys }
-
-            if (students.isNotEmpty() || subjects.isNotEmpty() || filteredMarks.isNotEmpty()) {
-                repository.replaceAllData(subjects, students, filteredMarks)
-            }
-            Result.success(Unit)
-        } catch (e: TimeoutCancellationException) {
-            Result.failure(e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e(TAG, "Incremental sync failed: ${e.javaClass.simpleName}")
             Result.failure(e)
         }
     }
@@ -470,7 +547,7 @@ class SyncManager(private val repository: AppRepository) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e(TAG, "Delete student and marks failed: ${e.javaClass.simpleName}")
             Result.failure(e)
         }
     }
@@ -534,7 +611,7 @@ class SyncManager(private val repository: AppRepository) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e(TAG, "Sync subject deletion or transfer failed: ${e.javaClass.simpleName}")
             Result.failure(e)
         }
     }
@@ -550,7 +627,53 @@ class SyncManager(private val repository: AppRepository) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e(TAG, "Push single change failed: ${e.javaClass.simpleName}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun pushSubjectsOnly(uid: String, subjects: List<SubjectEntity>): Result<Unit> {
+        return try {
+            val userDocRef = firestore.collection("users").document(uid)
+            for (chunk in subjects.chunked(400)) {
+                val batch = firestore.batch()
+                for (subject in chunk) {
+                    val docRef = userDocRef.collection("subjects").document(TombstoneUtils.subjectKey(subject.id))
+                    batch.set(docRef, subject)
+                }
+                withTimeout(SINGLE_PUSH_TIMEOUT_MS) { batch.commit().await() }
+            }
+            Result.success(Unit)
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Push subjects failed: ${e.javaClass.simpleName}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun pushStudentsOnly(uid: String, students: List<StudentEntity>): Result<Unit> {
+        return try {
+            val userDocRef = firestore.collection("users").document(uid)
+            for (chunk in students.chunked(400)) {
+                val batch = firestore.batch()
+                for (student in chunk) {
+                    val docRef = userDocRef.collection("students").document(
+                        TombstoneUtils.studentKey(student.year, student.rollNumber)
+                    )
+                    batch.set(docRef, student)
+                }
+                withTimeout(SINGLE_PUSH_TIMEOUT_MS) { batch.commit().await() }
+            }
+            Result.success(Unit)
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Push students failed: ${e.javaClass.simpleName}")
             Result.failure(e)
         }
     }
@@ -566,6 +689,49 @@ class SyncManager(private val repository: AppRepository) {
             id = TombstoneUtils.markKey(mark.year, mark.term, mark.rollNumber, mark.subjectId),
             deletedAt = deletedAt
         )
+    }
+
+    suspend fun syncRollChange(uid: String, plan: RollChangeResult.Plan): Result<Unit> {
+        return try {
+            val userDocRef = firestore.collection("users").document(uid)
+            val actions = mutableListOf<SyncAction>()
+
+            val newStudentKey = TombstoneUtils.studentKey(plan.newStudent.year, plan.newStudent.rollNumber)
+            actions.add(SyncAction.SetAction(userDocRef.collection("students").document(newStudentKey), plan.newStudent))
+
+            plan.newMarks.forEach { mark ->
+                val markKey = TombstoneUtils.markKey(mark.year, mark.term, mark.rollNumber, mark.subjectId)
+                actions.add(SyncAction.SetAction(userDocRef.collection("marks").document(markKey), mark))
+            }
+
+            actions.add(SyncAction.DeleteAction(userDocRef.collection("students").document(plan.oldStudentKey)))
+            plan.oldMarkKeys.forEach { oldMarkKey ->
+                actions.add(SyncAction.DeleteAction(userDocRef.collection("marks").document(oldMarkKey)))
+            }
+
+            plan.tombstones.forEach { tombstone ->
+                actions.add(SyncAction.SetAction(userDocRef.collection("tombstones").document(tombstone.key), tombstone))
+            }
+
+            for (chunk in actions.chunked(400)) {
+                val batch = firestore.batch()
+                for (action in chunk) {
+                    when (action) {
+                        is SyncAction.SetAction -> batch.set(action.ref, action.data)
+                        is SyncAction.DeleteAction -> batch.delete(action.ref)
+                    }
+                }
+                withTimeout(SINGLE_PUSH_TIMEOUT_MS) { batch.commit().await() }
+            }
+            Result.success(Unit)
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Sync roll change failed: ${e.javaClass.simpleName}")
+            Result.failure(e)
+        }
     }
 
     suspend fun deleteSingleDocument(
@@ -599,7 +765,7 @@ class SyncManager(private val repository: AppRepository) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e(TAG, "Delete single document failed: ${e.javaClass.simpleName}")
             Result.failure(e)
         }
     }

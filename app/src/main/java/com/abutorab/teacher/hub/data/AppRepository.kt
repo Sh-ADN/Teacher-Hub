@@ -1,7 +1,10 @@
 package com.abutorab.teacher.hub.data
 
 import androidx.room.withTransaction
+import com.abutorab.teacher.hub.domain.RollChangeResult
+import com.abutorab.teacher.hub.domain.planRollChange
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 
 class AppRepository(
     private val dao: AppDao,
@@ -308,6 +311,39 @@ class AppRepository(
             }
             dao.insertDeletedRecords(tombstones)
         }
+    }
+
+    suspend fun changeRoll(
+        oldRoll: Int,
+        newRoll: Int,
+        year: Int,
+        now: Long = System.currentTimeMillis(),
+        newName: String? = null
+    ): RollChangeResult {
+        var outcome: RollChangeResult = RollChangeResult.NoOp
+        runInTransaction {
+            val studentsInYear = dao.getStudentsByYear(year).first()
+            val marksForOld = dao.getMarksForStudent(year, oldRoll)
+            val planResult = planRollChange(
+                oldRoll = oldRoll,
+                newRoll = newRoll,
+                year = year,
+                students = studentsInYear,
+                marks = marksForOld,
+                now = now,
+                newName = newName
+            )
+            outcome = planResult
+            if (planResult is RollChangeResult.Plan) {
+                dao.insertStudent(planResult.newStudent)
+                if (planResult.newMarks.isNotEmpty()) {
+                    dao.insertMarks(planResult.newMarks)
+                }
+                dao.insertDeletedRecords(planResult.tombstones)
+                dao.deleteStudent(planResult.oldStudent)
+            }
+        }
+        return outcome
     }
 
     private suspend inline fun runInTransaction(crossinline block: suspend () -> Unit) {

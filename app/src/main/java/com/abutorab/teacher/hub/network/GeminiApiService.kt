@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit
 @JsonClass(generateAdapter = true)
 data class GenerateContentRequest(
     val contents: List<Content>,
-    @Json(name = "system_instruction") val systemInstruction: Content? = null
+    @param:Json(name = "system_instruction") val systemInstruction: Content? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -25,12 +25,12 @@ data class Content(
 @JsonClass(generateAdapter = true)
 data class Part(
     val text: String? = null,
-    @Json(name = "inline_data") val inlineData: InlineData? = null
+    @param:Json(name = "inline_data") val inlineData: InlineData? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class InlineData(
-    @Json(name = "mime_type") val mimeType: String,
+    @param:Json(name = "mime_type") val mimeType: String,
     val data: String
 )
 

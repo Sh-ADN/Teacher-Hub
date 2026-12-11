@@ -27,22 +27,6 @@ data class StudentWithMark(
 
 typealias StudentMarkRow = StudentWithMark
 
-data class SubjectMark(
-    val subject: SubjectEntity,
-    val mark: MarkEntity?
-)
-
-data class MarksheetData(
-    val student: StudentEntity,
-    val subjectMarks: List<SubjectMark>,
-    val totalMcq: Int,
-    val totalWritten: Int,
-    val totalPractical: Int,
-    val grandTotal: Double,
-    val gpa: Double,
-    val grade: String
-)
-
 data class TabulationRow(
     val student: StudentEntity,
     val results: Map<String, SubjectResult>, // Key is SubjectEntity.id
@@ -50,10 +34,14 @@ data class TabulationRow(
     val finalGpa: Double,
     val finalGrade: String,
     val failedSubjectCount: Int = 0,
-    val meritPosition: Int = 0
+    val meritPosition: Int = 0,
+    val isIncomplete: Boolean = false,
+    val enteredSubjectCount: Int = 0,
+    val expectedSubjectCount: Int = 0
 ) {
     val gpa: Double get() = finalGpa
     val grade: String get() = finalGrade
+    val incompleteLabel: String get() = "Incomplete ($enteredSubjectCount of $expectedSubjectCount)"
     val subjectMarksMap: Map<String, MarkEntity?>
         get() = results.mapValues { (_, res) ->
             if (res.isEntered) {

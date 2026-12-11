@@ -1,7 +1,5 @@
 package com.abutorab.teacher.hub.data
 
-import kotlin.math.roundToInt
-
 object CalculationUtils {
     fun getActiveTotal(mark: MarkEntity?, subject: SubjectEntity): Int {
         if (mark == null) return 0
@@ -43,31 +41,5 @@ object CalculationUtils {
         } else {
             value.toString()
         }
-    }
-
-    fun getSomonnitoMarks(
-        year: Int,
-        rollNumber: Int,
-        subjectId: String,
-        ardhoPercent: Int,
-        ardhoMarks: List<MarkEntity>,
-        barshikMarks: List<MarkEntity>,
-        subject: SubjectEntity? = null
-    ): MarkEntity? {
-        val ardho = ardhoMarks.find { it.rollNumber == rollNumber && it.subjectId == subjectId && it.year == year && it.term == "ARDHOBARSHIK" }
-        val barshik = barshikMarks.find { it.rollNumber == rollNumber && it.subjectId == subjectId && it.year == year && it.term == "BARSHIK" }
-
-        val exact = getSomonnitoExactTotal(ardho, barshik, ardhoPercent, subject) ?: return null
-        val roundedTotal = exact.roundToInt()
-
-        return MarkEntity(
-            rollNumber = rollNumber,
-            subjectId = subjectId,
-            year = year,
-            term = "SOMONNITO",
-            mcq = null,
-            written = roundedTotal,
-            practical = null
-        )
     }
 }

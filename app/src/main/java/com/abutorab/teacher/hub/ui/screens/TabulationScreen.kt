@@ -1,5 +1,8 @@
 package com.abutorab.teacher.hub.ui.screens
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
@@ -9,11 +12,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -28,7 +35,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.abutorab.teacher.hub.data.CalculationUtils
 import com.abutorab.teacher.hub.domain.PREDEFINED_SUBJECTS
 import com.abutorab.teacher.hub.domain.TeacherViewModel
+import com.abutorab.teacher.hub.pdf.TabulationPdf
 import com.abutorab.teacher.hub.util.NumeralFormat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val FailRed = Color(0xFFE53935)
 private val FailDarkRed = Color(0xFFB71C1C)
@@ -39,11 +51,16 @@ fun TabulationScreen(viewModel: TeacherViewModel, onNavigateToMarksheet: (Int) -
     val tabulationData by viewModel.tabulationData.collectAsStateWithLifecycle()
     val allSubjectsRaw by viewModel.allSubjects.collectAsStateWithLifecycle()
     val selectedTerm by viewModel.selectedTerm.collectAsStateWithLifecycle()
+    val selectedYearInt by viewModel.selectedYearInt.collectAsStateWithLifecycle()
+    val schoolName by viewModel.schoolName.collectAsStateWithLifecycle()
     val ardhoPercent by viewModel.ardhoPercent.collectAsStateWithLifecycle()
     val ardhoMarks by viewModel.ardhoMarks.collectAsStateWithLifecycle()
     val barshikMarks by viewModel.barshikMarks.collectAsStateWithLifecycle()
 
     val isSomonnito = selectedTerm == "SOMONNITO"
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    var showMenu by remember { mutableStateOf(false) }
 
     val allSubjects = remember(allSubjectsRaw) {
         allSubjectsRaw.sortedBy { subj ->
@@ -63,13 +80,86 @@ fun TabulationScreen(viewModel: TeacherViewModel, onNavigateToMarksheet: (Int) -
         barshikMarks.associateBy { it.rollNumber to it.subjectId }
     }
 
+    val createPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val rowsSnapshot = tabulationData.toList()
+        val subjectsSnapshot = allSubjects.toList()
+        val ardhoSnapshot = ardhoMarks.toList()
+        val barshikSnapshot = barshikMarks.toList()
+        val termSnapshot = selectedTerm
+        val yearSnapshot = selectedYearInt
+        val ardhoPercentSnapshot = ardhoPercent
+        val schoolNameSnapshot = schoolName
+
+        coroutineScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    TabulationPdf.writePdfToUri(
+                        context = context,
+                        uri = uri,
+                        rows = rowsSnapshot,
+                        subjects = subjectsSnapshot,
+                        ardhoMarks = ardhoSnapshot,
+                        barshikMarks = barshikSnapshot,
+                        term = termSnapshot,
+                        year = yearSnapshot,
+                        ardhoPercent = ardhoPercentSnapshot,
+                        schoolName = schoolNameSnapshot
+                    )
+                }
+                Toast.makeText(context, "PDF saved", Toast.LENGTH_SHORT).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(
+                    context,
+                    "Could not save PDF: ${e.message ?: "Write failed"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant)) {
         Spacer(modifier = Modifier.height(12.dp))
-        Text(
-            "ট্যাবুলেশন শিট",
-            style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "ট্যাবুলেশন শিট",
+                style = MaterialTheme.typography.headlineMedium
+            )
+            Box {
+                IconButton(
+                    onClick = { showMenu = true },
+                    modifier = Modifier.testTag("tabulation_menu_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Tabulation menu"
+                    )
+                }
+                DropdownMenu(
+                    expanded = showMenu,
+                    onDismissRequest = { showMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Save as PDF") },
+                        modifier = Modifier.testTag("save_as_pdf_menu_item"),
+                        onClick = {
+                            showMenu = false
+                            createPdfLauncher.launch("Tabulation-$selectedYearInt-$selectedTerm.pdf")
+                        }
+                    )
+                }
+            }
+        }
 
         if (tabulationData.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -196,14 +286,24 @@ fun TabulationScreen(viewModel: TeacherViewModel, onNavigateToMarksheet: (Int) -
                                 }
                             }
                             DataCell(CalculationUtils.formatMark(rowData.totalMarks), 64.dp)
-                            val isNoMarks = rowData.finalGrade == "-"
-                            DataCell(if (isNoMarks) "-" else rowData.finalGpa.toString(), 56.dp, color = MaterialTheme.colorScheme.tertiary, localize = false)
-                            DataCell(
-                                rowData.finalGrade,
-                                56.dp,
-                                color = if (rowData.finalGpa == 0.0 && !isNoMarks) FailRed else MaterialTheme.colorScheme.onSurface,
-                                localize = false
-                            )
+                            if (rowData.isIncomplete) {
+                                DataCell(
+                                    rowData.incompleteLabel,
+                                    112.dp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    localize = false,
+                                    maxLines = 2
+                                )
+                            } else {
+                                val isNoMarks = rowData.finalGrade == "-"
+                                DataCell(if (isNoMarks) "-" else rowData.finalGpa.toString(), 56.dp, color = MaterialTheme.colorScheme.tertiary, localize = false)
+                                DataCell(
+                                    rowData.finalGrade,
+                                    56.dp,
+                                    color = if (rowData.finalGpa == 0.0 && !isNoMarks) FailRed else MaterialTheme.colorScheme.onSurface,
+                                    localize = false
+                                )
+                            }
                             DataCell(if (rowData.meritPosition <= 0) "-" else rowData.meritPosition.toString(), 64.dp)
                         }
                     }
@@ -230,14 +330,21 @@ private fun HeaderCell(text: String, width: Dp, alignStart: Boolean = false) {
 }
 
 @Composable
-private fun DataCell(text: String, width: Dp, alignStart: Boolean = false, color: Color = MaterialTheme.colorScheme.onSurface, localize: Boolean = true) {
+private fun DataCell(
+    text: String,
+    width: Dp,
+    alignStart: Boolean = false,
+    color: Color = MaterialTheme.colorScheme.onSurface,
+    localize: Boolean = true,
+    maxLines: Int = 1
+) {
     Box(modifier = Modifier.width(width).padding(horizontal = 3.dp), contentAlignment = if (alignStart) Alignment.CenterStart else Alignment.Center) {
         Text(
             NumeralFormat.localize(text, localize),
             style = MaterialTheme.typography.bodyMedium,
             color = color,
             textAlign = if (alignStart) TextAlign.Start else TextAlign.Center,
-            maxLines = 1,
+            maxLines = maxLines,
             overflow = TextOverflow.Ellipsis
         )
     }

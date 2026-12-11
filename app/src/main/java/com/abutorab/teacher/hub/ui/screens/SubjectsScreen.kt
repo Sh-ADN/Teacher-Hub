@@ -10,10 +10,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -23,12 +23,16 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.abutorab.teacher.hub.data.SubjectEntity
 import com.abutorab.teacher.hub.domain.PREDEFINED_SUBJECTS
+import com.abutorab.teacher.hub.domain.SubjectImpact
 import com.abutorab.teacher.hub.domain.TeacherViewModel
+import com.abutorab.teacher.hub.domain.describeFullWrittenImpact
+import com.abutorab.teacher.hub.domain.describeImpact
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SubjectsScreen(viewModel: TeacherViewModel) {
     val allSubjectsRaw by viewModel.allSubjects.collectAsStateWithLifecycle()
+    val allMarksGlobal by viewModel.allMarksGlobal.collectAsStateWithLifecycle()
     val allSubjects = remember(allSubjectsRaw) {
         allSubjectsRaw.sortedBy { subj ->
             val idx = PREDEFINED_SUBJECTS.indexOfFirst { it.id == subj.id }
@@ -93,7 +97,7 @@ fun SubjectsScreen(viewModel: TeacherViewModel) {
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                Icons.Default.MenuBook,
+                                Icons.AutoMirrored.Filled.MenuBook,
                                 contentDescription = "Subject",
                                 tint = MaterialTheme.colorScheme.onPrimaryContainer
                             )
@@ -201,11 +205,18 @@ fun SubjectsScreen(viewModel: TeacherViewModel) {
     }
 
     if (showFullWrittenConfirm) {
+        val fullWrittenImpact = remember(allSubjects, allMarksGlobal) {
+            describeFullWrittenImpact(allSubjects, allMarksGlobal)
+        }
         AlertDialog(
             onDismissRequest = { showFullWrittenConfirm = false },
             title = { Text("Set All Full Written") },
             text = {
-                Text("Update all existing subjects to Full Written only (ICT, Bangla 2nd Paper, and English 2nd Paper will be set to 50 marks, and all other subjects to 100 marks, with MCQ and Practical disabled) and sync subjects to the cloud?")
+                Text(
+                    "This changes results for all years and terms. " +
+                        "${fullWrittenImpact.changedSubjectCount} subjects will change to Full Written only.\n\n" +
+                        "${fullWrittenImpact.totalHiddenMarks} entered MCQ/practical marks will stop counting (they are kept, not deleted)."
+                )
             },
             confirmButton = {
                 TextButton(
@@ -214,7 +225,7 @@ fun SubjectsScreen(viewModel: TeacherViewModel) {
                         showFullWrittenConfirm = false
                     }
                 ) {
-                    Text("Confirm")
+                    Text("Save anyway")
                 }
             },
             dismissButton = {
@@ -227,6 +238,7 @@ fun SubjectsScreen(viewModel: TeacherViewModel) {
 
     if (editingSubject != null) {
         val st = editingSubject!!
+        var pendingSubjectSave by remember(st.id) { mutableStateOf<Pair<SubjectEntity, SubjectImpact>?>(null) }
         val id by remember(st.id) { mutableStateOf(st.id) }
         val title by remember(st.id) { mutableStateOf(st.title) }
         var maxMarks by remember(st.id) { mutableStateOf(st.maxMarks.toString()) }
@@ -456,8 +468,27 @@ fun SubjectsScreen(viewModel: TeacherViewModel) {
                                 hasPractical = hasPractical,
                                 maxPractical = if (hasPractical) parsedPractical!! else 0
                             )
-                            viewModel.updateSubject(newSubject)
-                            editingSubject = null
+                            val hasRuleChanges = newSubject.maxMarks != st.maxMarks ||
+                                newSubject.passMarks != st.passMarks ||
+                                newSubject.hasMcq != st.hasMcq ||
+                                newSubject.maxMcq != st.maxMcq ||
+                                newSubject.hasWritten != st.hasWritten ||
+                                newSubject.maxWritten != st.maxWritten ||
+                                newSubject.hasPractical != st.hasPractical ||
+                                newSubject.maxPractical != st.maxPractical
+
+                            if (hasRuleChanges) {
+                                val impact = describeImpact(
+                                    marks = allMarksGlobal,
+                                    subjectId = st.id,
+                                    hidesMcq = st.hasMcq && !newSubject.hasMcq,
+                                    hidesPractical = st.hasPractical && !newSubject.hasPractical
+                                )
+                                pendingSubjectSave = newSubject to impact
+                            } else {
+                                viewModel.updateSubject(newSubject)
+                                editingSubject = null
+                            }
                         }
                     }
                 ) {
@@ -466,11 +497,44 @@ fun SubjectsScreen(viewModel: TeacherViewModel) {
             },
             dismissButton = {
                 TextButton(onClick = {
+                    pendingSubjectSave = null
                     editingSubject = null
                 }) {
                     Text("Cancel")
                 }
             }
         )
+
+        if (pendingSubjectSave != null) {
+            val (subjectToSave, impact) = pendingSubjectSave!!
+            val hiddenCount = impact.hiddenMcqCount + impact.hiddenPracticalCount
+            val impactMessage = buildString {
+                append("This changes results for all years and terms. ${impact.studentCount} students in ${impact.yearCount} years have marks in this subject.")
+                if (hiddenCount > 0) {
+                    append("\n\n$hiddenCount entered marks will stop counting (they are kept, not deleted).")
+                }
+            }
+            AlertDialog(
+                onDismissRequest = { pendingSubjectSave = null },
+                title = { Text("Confirm Subject Changes") },
+                text = { Text(impactMessage) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            viewModel.updateSubject(subjectToSave)
+                            pendingSubjectSave = null
+                            editingSubject = null
+                        }
+                    ) {
+                        Text("Save anyway")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingSubjectSave = null }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
     }
 }

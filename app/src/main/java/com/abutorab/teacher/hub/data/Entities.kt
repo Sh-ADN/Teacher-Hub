@@ -11,11 +11,11 @@ data class SubjectEntity(
     var title: String = "",
     var maxMarks: Int = 0,
     var passMarks: Int = 0,
-    var hasMcq: Boolean = true,
-    var maxMcq: Int = 100,
+    var hasMcq: Boolean = false,
+    var maxMcq: Int = 0,
     var hasWritten: Boolean = true,
     var maxWritten: Int = 100,
-    var hasPractical: Boolean = true,
+    var hasPractical: Boolean = false,
     var maxPractical: Int = 0,
     @ColumnInfo(defaultValue = "0")
     var updatedAt: Long = 0L

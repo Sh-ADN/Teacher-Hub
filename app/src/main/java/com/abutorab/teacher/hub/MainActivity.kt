@@ -20,6 +20,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.abutorab.teacher.hub.data.TeacherDatabase
@@ -100,9 +103,23 @@ class MainActivity : ComponentActivity() {
 
                 DatabaseOpenState.Ready -> {
                     val viewModel: TeacherViewModel = viewModel()
+                    val lifecycleOwner = LocalLifecycleOwner.current
+                    DisposableEffect(lifecycleOwner, viewModel) {
+                        val observer = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_START) {
+                                viewModel.retryFailedSyncIfNeeded()
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(observer)
+                        onDispose {
+                            lifecycleOwner.lifecycle.removeObserver(observer)
+                        }
+                    }
                     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
                     val selectedYearInt by viewModel.selectedYearInt.collectAsStateWithLifecycle()
                     val selectedTerm by viewModel.selectedTerm.collectAsStateWithLifecycle()
+                    val availableYears by viewModel.availableYears.collectAsStateWithLifecycle()
+                    val rememberedSession by viewModel.rememberedSession.collectAsStateWithLifecycle()
 
                     val isDark = when (themeMode) {
                         "dark" -> true
@@ -113,8 +130,8 @@ class MainActivity : ComponentActivity() {
                     TeacherHubTheme(darkTheme = isDark) {
                         var sessionPicked by rememberSaveable { mutableStateOf(false) }
                         var tempPickedYear by rememberSaveable { mutableStateOf<Int?>(null) }
-                        var lastYear by rememberSaveable { mutableStateOf(2026) }
-                        var lastTerm by rememberSaveable { mutableStateOf("ARDHOBARSHIK") }
+                        var lastYear by rememberSaveable { mutableStateOf(selectedYearInt) }
+                        var lastTerm by rememberSaveable { mutableStateOf(selectedTerm) }
                         var restored by remember { mutableStateOf(false) }
 
                         LaunchedEffect(Unit) {
@@ -134,9 +151,19 @@ class MainActivity : ComponentActivity() {
                         when {
                             !sessionPicked -> {
                                 if (tempPickedYear == null) {
-                                    YearPickerScreen(onYearSelected = { year ->
-                                        tempPickedYear = year
-                                    })
+                                    YearPickerScreen(
+                                        years = availableYears,
+                                        continueSession = rememberedSession,
+                                        onContinue = { (year, term) ->
+                                            lastYear = year
+                                            lastTerm = term
+                                            viewModel.setYearAndTerm(year, term)
+                                            sessionPicked = true
+                                        },
+                                        onYearSelected = { year ->
+                                            tempPickedYear = year
+                                        }
+                                    )
                                 } else {
                                     TermPickerScreen(
                                         selectedYear = tempPickedYear!!,

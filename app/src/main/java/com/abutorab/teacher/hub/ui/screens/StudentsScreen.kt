@@ -28,6 +28,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import com.abutorab.teacher.hub.data.StudentEntity
 import com.abutorab.teacher.hub.domain.TeacherViewModel
+import com.abutorab.teacher.hub.domain.formatCsvImportMessage
+import com.abutorab.teacher.hub.domain.parseStudentCsv
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,28 +67,35 @@ fun StudentsScreen(viewModel: TeacherViewModel) {
     var showAddDialog by remember { mutableStateOf(false) }
     var editingStudent by remember { mutableStateOf<StudentEntity?>(null) }
     var studentToDelete by remember { mutableStateOf<StudentEntity?>(null) }
-    
+    var csvImportSummary by remember { mutableStateOf<String?>(null) }
+
     val csvFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             coroutineScope.launch {
                 try {
-                    val (csvData, count) = withContext(Dispatchers.IO) {
+                    val parsed = withContext(Dispatchers.IO) {
                         context.contentResolver.openInputStream(uri)?.use { inputStream ->
-                            val text = BufferedReader(InputStreamReader(inputStream)).readText()
-                            val validCount = text.lines().count { line ->
-                                if (line.isBlank()) return@count false
-                                val parts = line.split(",")
-                                parts.size >= 2 && parts[0].trim().toIntOrNull() != null && parts[1].trim().isNotBlank()
-                            }
-                            text to validCount
+                            val text = BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8)).readText()
+                            parseStudentCsv(text)
                         } ?: throw Exception("Cannot open selected file")
                     }
-                    if (count > 0) {
-                        viewModel.importStudentsFromCsv(csvData)
-                        Toast.makeText(context, "Successfully imported $count student(s)", Toast.LENGTH_SHORT).show()
-                    } else {
+                    if (parsed.rows.isEmpty() && parsed.skipped.isEmpty()) {
                         Toast.makeText(context, "No valid students found in CSV", Toast.LENGTH_LONG).show()
+                        return@launch
                     }
+                    val saved = if (parsed.rows.isNotEmpty()) {
+                        viewModel.importStudents(parsed.rows)
+                    } else {
+                        false
+                    }
+                    if (saved) {
+                        Toast.makeText(context, "Saved ${parsed.rows.size} students", Toast.LENGTH_SHORT).show()
+                        csvImportSummary = formatCsvImportMessage(parsed)
+                    } else if (parsed.rows.isEmpty() && parsed.skipped.isNotEmpty()) {
+                        csvImportSummary = formatCsvImportMessage(parsed)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Toast.makeText(context, "Failed to read CSV: ${e.localizedMessage ?: e.message}", Toast.LENGTH_LONG).show()
                 }
@@ -203,11 +213,13 @@ fun StudentsScreen(viewModel: TeacherViewModel) {
 
     if (showAddDialog || editingStudent != null) {
         val st = editingStudent
-        var rollText by remember { mutableStateOf(st?.rollNumber?.toString() ?: "") }
-        var name by remember { mutableStateOf(st?.name ?: "") }
+        var rollText by remember(st) { mutableStateOf(st?.rollNumber?.toString() ?: "") }
+        var name by remember(st) { mutableStateOf(st?.name ?: "") }
+        var editError by remember(st) { mutableStateOf<String?>(null) }
+        var pendingRollMove by remember(st) { mutableStateOf<Pair<Int, String>?>(null) }
 
         AlertDialog(
-            onDismissRequest = { 
+            onDismissRequest = {
                 showAddDialog = false
                 editingStudent = null
             },
@@ -216,11 +228,13 @@ fun StudentsScreen(viewModel: TeacherViewModel) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = rollText,
-                        onValueChange = { rollText = normalizeBengaliDigits(it) },
+                        onValueChange = {
+                            rollText = normalizeBengaliDigits(it)
+                            editError = null
+                        },
                         label = { Text("Roll Number") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        enabled = st == null // Roll number is primary key, cannot be edited
+                        singleLine = true
                     )
                     OutlinedTextField(
                         value = name,
@@ -238,6 +252,12 @@ fun StudentsScreen(viewModel: TeacherViewModel) {
                                 color = MaterialTheme.colorScheme.error
                             )
                         }
+                    } else if (editError != null) {
+                        Text(
+                            text = editError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
                     }
                 }
             },
@@ -249,11 +269,21 @@ fun StudentsScreen(viewModel: TeacherViewModel) {
                         if (roll != null && trimmedName.isNotBlank()) {
                             if (st == null) {
                                 viewModel.addStudent(roll, trimmedName)
-                            } else {
+                                showAddDialog = false
+                                editingStudent = null
+                            } else if (roll <= 0) {
+                                editError = "Roll number must be greater than 0"
+                            } else if (roll == st.rollNumber) {
                                 viewModel.updateStudent(st.copy(name = trimmedName))
+                                editingStudent = null
+                            } else {
+                                val duplicate = allStudents.any { it.rollNumber == roll && it.year == st.year }
+                                if (duplicate) {
+                                    editError = "Roll $roll already exists in ${st.year}"
+                                } else {
+                                    pendingRollMove = roll to trimmedName
+                                }
                             }
-                            showAddDialog = false
-                            editingStudent = null
                         }
                     }
                 ) {
@@ -261,7 +291,7 @@ fun StudentsScreen(viewModel: TeacherViewModel) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { 
+                TextButton(onClick = {
                     showAddDialog = false
                     editingStudent = null
                 }) {
@@ -269,6 +299,31 @@ fun StudentsScreen(viewModel: TeacherViewModel) {
                 }
             }
         )
+
+        if (st != null && pendingRollMove != null) {
+            val (newRoll, newName) = pendingRollMove!!
+            AlertDialog(
+                onDismissRequest = { pendingRollMove = null },
+                title = { Text("Change Roll Number?") },
+                text = { Text("Move all marks of roll ${st.rollNumber} to roll $newRoll?") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            viewModel.changeStudentRoll(st.rollNumber, newRoll, st.year, newName)
+                            pendingRollMove = null
+                            editingStudent = null
+                        }
+                    ) {
+                        Text("Move")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingRollMove = null }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
     }
 
     studentToDelete?.let { st ->
@@ -290,6 +345,19 @@ fun StudentsScreen(viewModel: TeacherViewModel) {
             dismissButton = {
                 TextButton(onClick = { studentToDelete = null }) {
                     Text("Cancel")
+                }
+            }
+        )
+    }
+
+    csvImportSummary?.let { summary ->
+        AlertDialog(
+            onDismissRequest = { csvImportSummary = null },
+            title = { Text("CSV Import Summary") },
+            text = { Text(summary) },
+            confirmButton = {
+                TextButton(onClick = { csvImportSummary = null }) {
+                    Text("OK")
                 }
             }
         )

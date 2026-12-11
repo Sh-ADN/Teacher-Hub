@@ -1,9 +1,14 @@
 package com.abutorab.teacher.hub.ui.screens
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.net.Uri
 import android.os.Build
-import android.provider.MediaStore
 import android.widget.Toast
+import kotlinx.coroutines.CancellationException
+import java.io.ByteArrayOutputStream
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,9 +24,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.DocumentScanner
-import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -76,23 +81,31 @@ fun QuickEditScreen(viewModel: TeacherViewModel) {
         if (uri != null) {
             isScanning = true
             coroutineScope.launch {
-                val bitmap = try {
+                val jpegBytes = try {
                     withContext(Dispatchers.IO) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                            val source = ImageDecoder.createSource(context.contentResolver, uri)
-                            ImageDecoder.decodeBitmap(source)
-                        } else {
-                            @Suppress("DEPRECATION")
-                            MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
-                        }
+                        decodeAndCompressMarksheetPhoto(context, uri)
                     }
-                } catch (e: Exception) {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: OutOfMemoryError) {
                     isScanning = false
-                    Toast.makeText(context, "Failed to decode image: ${e.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "This photo is too large. Try a smaller photo.", Toast.LENGTH_LONG).show()
+                    return@launch
+                } catch (_: Exception) {
+                    isScanning = false
+                    Toast.makeText(context, "This photo is too large. Try a smaller photo.", Toast.LENGTH_LONG).show()
                     return@launch
                 }
 
-                val result = ScannerUtil.scanMarksheet(bitmap, geminiApiKey)
+                val result = try {
+                    ScannerUtil.scanMarksheet(jpegBytes, geminiApiKey)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: OutOfMemoryError) {
+                    isScanning = false
+                    Toast.makeText(context, "This photo is too large. Try a smaller photo.", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
                 isScanning = false
                 result.fold(
                     onSuccess = { results ->
@@ -233,7 +246,7 @@ fun QuickEditScreen(viewModel: TeacherViewModel) {
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Icon(
-                        Icons.Default.FactCheck,
+                        Icons.AutoMirrored.Filled.FactCheck,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
@@ -426,6 +439,15 @@ fun StudentMarkRow(
             ) {
                 if (subject.hasMcq) {
                     var wasFocused by remember(subject.id, item.student.rollNumber) { mutableStateOf(false) }
+                    var maxWarningTrigger by remember(subject.id, item.student.rollNumber) { mutableStateOf(0) }
+                    var showMaxWarning by remember(subject.id, item.student.rollNumber) { mutableStateOf(false) }
+                    LaunchedEffect(maxWarningTrigger) {
+                        if (maxWarningTrigger > 0) {
+                            showMaxWarning = true
+                            delay(2000)
+                            showMaxWarning = false
+                        }
+                    }
                     OutlinedTextField(
                         value = mcqText,
                         onValueChange = { newVal ->
@@ -434,9 +456,15 @@ fun StudentMarkRow(
                             if (normalized.isEmpty() || (num != null && num >= 0 && num <= subject.maxMcq)) {
                                 mcqText = normalized
                                 hasUserEdited = true
+                                showMaxWarning = false
+                            } else {
+                                maxWarningTrigger++
                             }
                         },
                         label = { Text("MCQ (${subject.maxMcq})", color = animatedOnSurfaceVariant) },
+                        supportingText = if (showMaxWarning) {
+                            { Text("Max ${subject.maxMcq}", color = MaterialTheme.colorScheme.error) }
+                        } else null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
                         modifier = Modifier
                             .weight(1f)
@@ -464,6 +492,15 @@ fun StudentMarkRow(
 
                 if (subject.hasWritten) {
                     var wasFocused by remember(subject.id, item.student.rollNumber) { mutableStateOf(false) }
+                    var maxWarningTrigger by remember(subject.id, item.student.rollNumber) { mutableStateOf(0) }
+                    var showMaxWarning by remember(subject.id, item.student.rollNumber) { mutableStateOf(false) }
+                    LaunchedEffect(maxWarningTrigger) {
+                        if (maxWarningTrigger > 0) {
+                            showMaxWarning = true
+                            delay(2000)
+                            showMaxWarning = false
+                        }
+                    }
                     OutlinedTextField(
                         value = writtenText,
                         onValueChange = { newVal ->
@@ -472,9 +509,15 @@ fun StudentMarkRow(
                             if (normalized.isEmpty() || (num != null && num >= 0 && num <= subject.maxWritten)) {
                                 writtenText = normalized
                                 hasUserEdited = true
+                                showMaxWarning = false
+                            } else {
+                                maxWarningTrigger++
                             }
                         },
                         label = { Text("Written (${subject.maxWritten})", color = animatedOnSurfaceVariant) },
+                        supportingText = if (showMaxWarning) {
+                            { Text("Max ${subject.maxWritten}", color = MaterialTheme.colorScheme.error) }
+                        } else null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
                         modifier = Modifier
                             .weight(1f)
@@ -502,6 +545,15 @@ fun StudentMarkRow(
 
                 if (subject.hasPractical) {
                     var wasFocused by remember(subject.id, item.student.rollNumber) { mutableStateOf(false) }
+                    var maxWarningTrigger by remember(subject.id, item.student.rollNumber) { mutableStateOf(0) }
+                    var showMaxWarning by remember(subject.id, item.student.rollNumber) { mutableStateOf(false) }
+                    LaunchedEffect(maxWarningTrigger) {
+                        if (maxWarningTrigger > 0) {
+                            showMaxWarning = true
+                            delay(2000)
+                            showMaxWarning = false
+                        }
+                    }
                     OutlinedTextField(
                         value = practicalText,
                         onValueChange = { newVal ->
@@ -510,9 +562,15 @@ fun StudentMarkRow(
                             if (normalized.isEmpty() || (num != null && num >= 0 && num <= subject.maxPractical)) {
                                 practicalText = normalized
                                 hasUserEdited = true
+                                showMaxWarning = false
+                            } else {
+                                maxWarningTrigger++
                             }
                         },
                         label = { Text("Prac (${subject.maxPractical})", color = animatedOnSurfaceVariant) },
+                        supportingText = if (showMaxWarning) {
+                            { Text("Max ${subject.maxPractical}", color = MaterialTheme.colorScheme.error) }
+                        } else null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
                         modifier = Modifier
                             .weight(1f)
@@ -548,5 +606,76 @@ fun StudentMarkRow(
                 )
             }
         }
+    }
+}
+
+private fun decodeAndCompressMarksheetPhoto(
+    context: Context,
+    uri: Uri,
+    maxLongestSide: Int = 1600,
+    jpegQuality: Int = 85
+): ByteArray {
+    val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val source = ImageDecoder.createSource(context.contentResolver, uri)
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val width = info.size.width
+            val height = info.size.height
+            val longestSide = maxOf(width, height)
+            if (longestSide > maxLongestSide && longestSide > 0) {
+                val scale = maxLongestSide.toFloat() / longestSide.toFloat()
+                val targetWidth = (width * scale).toInt().coerceAtLeast(1)
+                val targetHeight = (height * scale).toInt().coerceAtLeast(1)
+                decoder.setTargetSize(targetWidth, targetHeight)
+            }
+        }
+    } else {
+        val boundsOptions = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOptions)
+        } ?: throw IllegalStateException("Could not open image stream")
+
+        val outWidth = boundsOptions.outWidth
+        val outHeight = boundsOptions.outHeight
+        if (outWidth <= 0 || outHeight <= 0) {
+            throw IllegalStateException("Invalid image dimensions")
+        }
+
+        var inSampleSize = 1
+        val longestSide = maxOf(outWidth, outHeight)
+        while ((longestSide / inSampleSize) > maxLongestSide) {
+            inSampleSize *= 2
+        }
+
+        val decodeOptions = BitmapFactory.Options().apply {
+            this.inSampleSize = inSampleSize
+        }
+        val sampled = context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOptions)
+        } ?: throw IllegalStateException("Could not decode image stream")
+
+        val sampledMax = maxOf(sampled.width, sampled.height)
+        if (sampledMax > maxLongestSide && sampledMax > 0) {
+            val scale = maxLongestSide.toFloat() / sampledMax.toFloat()
+            val targetWidth = (sampled.width * scale).toInt().coerceAtLeast(1)
+            val targetHeight = (sampled.height * scale).toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(sampled, targetWidth, targetHeight, true)
+            if (scaled !== sampled) {
+                sampled.recycle()
+            }
+            scaled
+        } else {
+            sampled
+        }
+    }
+
+    try {
+        val baos = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, baos)
+        return baos.toByteArray()
+    } finally {
+        bitmap.recycle()
     }
 }
