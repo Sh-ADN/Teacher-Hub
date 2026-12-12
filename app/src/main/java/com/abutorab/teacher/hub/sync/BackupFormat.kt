@@ -1,5 +1,6 @@
 package com.abutorab.teacher.hub.sync
 
+import com.abutorab.teacher.hub.data.DB_VERSION
 import com.abutorab.teacher.hub.data.DeletedRecordEntity
 import com.abutorab.teacher.hub.data.MarkEntity
 import com.abutorab.teacher.hub.data.StudentEntity
@@ -21,7 +22,7 @@ data class TeacherBackup(
 object BackupFormat {
     const val FORMAT_NAME = "teacherhub-backup"
     const val CURRENT_FORMAT_VERSION = 1
-    const val CURRENT_DB_VERSION = 6
+    const val CURRENT_DB_VERSION = DB_VERSION
 
     fun exportToJson(
         subjects: List<SubjectEntity>,

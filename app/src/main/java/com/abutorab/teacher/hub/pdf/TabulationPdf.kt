@@ -16,6 +16,7 @@ import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.format.DateFormat
+import android.util.Log
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.text.style.UnderlineSpan
@@ -242,7 +243,8 @@ object TabulationPdf {
     private fun loadLogoBitmap(context: Context): Bitmap? {
         return try {
             BitmapFactory.decodeResource(context.resources, R.drawable.school_logo)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e("TabulationPdf", "Load logo failed: ${e::class.java.simpleName}")
             null
         }
     }
@@ -355,10 +357,6 @@ object TabulationPdf {
             color = FAIL_RED
             textSize = fontSizePt
         }
-        val mutedPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = TEXT_MUTED
-            textSize = fontSizePt
-        }
 
         var colIdx = 0
         var x = MARGIN_HORIZONTAL_PT
@@ -432,25 +430,13 @@ object TabulationPdf {
         // Total
         nextCell(NumeralFormat.localize(CalculationUtils.formatMark(rowData.totalMarks), true))
 
-        // GPA + Grade (merged when incomplete, matching on-screen table)
-        if (rowData.isIncomplete) {
-            val gpaWidth = widths[colIdx]
-            val gradeWidth = widths[colIdx + 1]
-            colIdx += 2
-            val mergedWidth = gpaWidth + gradeWidth
-            val rect = RectF(x, topY, x + mergedWidth, topY + ROW_HEIGHT_PT)
-            canvas.drawRect(rect, bgPaint)
-            canvas.drawRect(rect, borderPaint)
-            drawStaticCellText(canvas, rowData.incompleteLabel, mutedPaint, x, topY, mergedWidth, ROW_HEIGHT_PT, Layout.Alignment.ALIGN_CENTER)
-            x += mergedWidth
-        } else {
-            val isNoMarks = rowData.finalGrade == "-"
-            nextCell(if (isNoMarks) "-" else rowData.finalGpa.toString())
-            nextCell(
-                rowData.finalGrade,
-                paint = if (rowData.finalGpa == 0.0 && !isNoMarks) failPaint else normalPaint
-            )
-        }
+        // GPA + Grade
+        val isNoMarks = rowData.finalGrade == "-"
+        nextCell(if (isNoMarks) "-" else rowData.finalGpa.toString())
+        nextCell(
+            rowData.finalGrade,
+            paint = if (rowData.finalGpa == 0.0 && !isNoMarks) failPaint else normalPaint
+        )
 
         // Merit
         nextCell(NumeralFormat.localize(if (rowData.meritPosition <= 0) "-" else rowData.meritPosition.toString(), true))

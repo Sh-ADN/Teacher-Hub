@@ -14,6 +14,7 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.format.DateFormat
+import android.util.Log
 import com.abutorab.teacher.hub.R
 import com.abutorab.teacher.hub.data.CalculationUtils
 import com.abutorab.teacher.hub.data.SubjectEntity
@@ -21,6 +22,8 @@ import com.abutorab.teacher.hub.domain.PREDEFINED_SUBJECTS
 import com.abutorab.teacher.hub.domain.SubjectResult
 import com.abutorab.teacher.hub.domain.TabulationRow
 import com.abutorab.teacher.hub.util.NumeralFormat
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlin.math.round
 
 data class MarksheetRowSpec(
@@ -125,7 +128,7 @@ object MarksheetPdf {
         return MarksheetTableMetrics(rowHeightPt = rawRowHeight, fontSizePt = fontSizePt)
     }
 
-    fun writeSingleMarksheetPdfToUri(
+    suspend fun writeSingleMarksheetPdfToUri(
         context: Context,
         uri: Uri,
         row: TabulationRow,
@@ -148,7 +151,7 @@ object MarksheetPdf {
         )
     }
 
-    fun writeAllMarksheetsPdfToUri(
+    suspend fun writeAllMarksheetsPdfToUri(
         context: Context,
         uri: Uri,
         rows: List<TabulationRow>,
@@ -184,6 +187,7 @@ object MarksheetPdf {
             )
 
             rows.forEachIndexed { index, row ->
+                currentCoroutineContext().ensureActive()
                 val pageInfo = PdfDocument.PageInfo.Builder(
                     PAGE_WIDTH_PT,
                     PAGE_HEIGHT_PT,
@@ -226,7 +230,8 @@ object MarksheetPdf {
     private fun loadLogoBitmap(context: Context): Bitmap? {
         return try {
             BitmapFactory.decodeResource(context.resources, R.drawable.school_logo)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e("MarksheetPdf", "Load logo failed: ${e::class.java.simpleName}")
             null
         }
     }
@@ -373,8 +378,7 @@ object MarksheetPdf {
 
         val statsTop = dividerY + 52f
         val isNoMarks = row.finalGrade == "-"
-        val statCount = if (row.isIncomplete) 3 else 4
-        val slotWidth = (width - innerPad * 2f) / statCount
+        val slotWidth = (width - innerPad * 2f) / 4
 
         fun drawStat(slotIndex: Int, value: String, label: String, valueColor: Int, valueSize: Float = 14f) {
             val centerX = leftX + innerPad + slotWidth * slotIndex + slotWidth / 2f
@@ -399,41 +403,24 @@ object MarksheetPdf {
             label = "Total",
             valueColor = PASS_TEAL
         )
-
-        if (row.isIncomplete) {
-            drawStat(
-                slotIndex = 1,
-                value = row.incompleteLabel,
-                label = "GPA / Grade",
-                valueColor = TEXT_MUTED,
-                valueSize = 11.5f
-            )
-            drawStat(
-                slotIndex = 2,
-                value = if (row.meritPosition <= 0) "-" else row.meritPosition.toString(),
-                label = "Rank",
-                valueColor = PASS_TEAL
-            )
-        } else {
-            drawStat(
-                slotIndex = 1,
-                value = if (isNoMarks) "-" else "%.2f".format(row.finalGpa),
-                label = "GPA",
-                valueColor = PASS_TEAL
-            )
-            drawStat(
-                slotIndex = 2,
-                value = if (row.failedSubjectCount > 0) "${row.failedSubjectCount}F" else row.finalGrade,
-                label = "Grade",
-                valueColor = if (row.failedSubjectCount > 0) FAIL_RED else PASS_TEAL
-            )
-            drawStat(
-                slotIndex = 3,
-                value = if (row.meritPosition <= 0) "-" else row.meritPosition.toString(),
-                label = "Rank",
-                valueColor = PASS_TEAL
-            )
-        }
+        drawStat(
+            slotIndex = 1,
+            value = if (isNoMarks) "-" else "%.2f".format(row.finalGpa),
+            label = "GPA",
+            valueColor = PASS_TEAL
+        )
+        drawStat(
+            slotIndex = 2,
+            value = if (!isNoMarks && row.failedSubjectCount > 0) "${row.failedSubjectCount}F" else row.finalGrade,
+            label = "Grade",
+            valueColor = if (!isNoMarks && row.failedSubjectCount > 0) FAIL_RED else PASS_TEAL
+        )
+        drawStat(
+            slotIndex = 3,
+            value = if (row.meritPosition <= 0) "-" else row.meritPosition.toString(),
+            label = "Rank",
+            valueColor = PASS_TEAL
+        )
     }
 
     private fun drawSubjectLedger(

@@ -1,5 +1,6 @@
 package com.abutorab.teacher.hub
 
+import com.abutorab.teacher.hub.data.DB_VERSION
 import com.abutorab.teacher.hub.data.DeletedRecordEntity
 import com.abutorab.teacher.hub.data.MarkEntity
 import com.abutorab.teacher.hub.data.StudentEntity
@@ -18,6 +19,11 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class BackupFormatTest {
+
+    @Test
+    fun currentDbVersionMatchesDatabaseVersion() {
+        assertEquals(DB_VERSION, BackupFormat.CURRENT_DB_VERSION)
+    }
 
     @Test
     fun exportThenParseProducesIdenticalLists() {

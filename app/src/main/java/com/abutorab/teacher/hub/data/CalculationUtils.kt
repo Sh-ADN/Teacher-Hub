@@ -1,6 +1,17 @@
 package com.abutorab.teacher.hub.data
 
 object CalculationUtils {
+    fun isFiftyMarkSubject(id: String, title: String): Boolean {
+        return id == "154" ||
+            title.contains("ICT", true) ||
+            title.contains("Information", true) ||
+            id == "102" ||
+            (title.contains("Bangla", true) && title.contains("2nd", true)) ||
+            (title.contains("বাংলা", true) && title.contains("২য়", true)) ||
+            id == "108" ||
+            (title.contains("English", true) && title.contains("2nd", true))
+    }
+
     fun getActiveTotal(mark: MarkEntity?, subject: SubjectEntity): Int {
         if (mark == null) return 0
         val m = if (subject.hasMcq) mark.mcq ?: 0 else 0

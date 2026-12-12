@@ -1,5 +1,6 @@
 package com.abutorab.teacher.hub.ui.screens
 
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,6 +36,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.abutorab.teacher.hub.data.CalculationUtils
 import com.abutorab.teacher.hub.domain.PREDEFINED_SUBJECTS
 import com.abutorab.teacher.hub.domain.TeacherViewModel
+import com.abutorab.teacher.hub.domain.subjectsWithoutMarks
 import com.abutorab.teacher.hub.pdf.TabulationPdf
 import com.abutorab.teacher.hub.util.NumeralFormat
 import kotlinx.coroutines.CancellationException
@@ -67,6 +69,12 @@ fun TabulationScreen(viewModel: TeacherViewModel, onNavigateToMarksheet: (Int) -
             val idx = PREDEFINED_SUBJECTS.indexOfFirst { it.id == subj.id }
             if (idx == -1) Int.MAX_VALUE else idx
         }
+    }
+    val missingSubjectNames = remember(tabulationData, allSubjects) {
+        subjectsWithoutMarks(allSubjects, tabulationData)
+            .joinToString(", ") { subj ->
+                PREDEFINED_SUBJECTS.find { it.id == subj.id }?.bengaliTitle ?: subj.title
+            }
     }
 
     val summaryColumns = remember { listOf("মোট" to 64.dp, "জিপিএ" to 56.dp, "গ্রেড" to 56.dp, "মেধা স্থান" to 64.dp) }
@@ -113,9 +121,10 @@ fun TabulationScreen(viewModel: TeacherViewModel, onNavigateToMarksheet: (Int) -
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                Log.e("TabulationScreen", "Tabulation PDF export failed: ${e::class.java.simpleName}")
                 Toast.makeText(
                     context,
-                    "Could not save PDF: ${e.message ?: "Write failed"}",
+                    "Could not save the PDF. Please try again.",
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -166,6 +175,20 @@ fun TabulationScreen(viewModel: TeacherViewModel, onNavigateToMarksheet: (Int) -
                 Text("No data available.")
             }
             return@Column
+        }
+
+        if (missingSubjectNames.isNotEmpty()) {
+            Text(
+                text = "No marks entered yet for: $missingSubjectNames",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("tabulation_missing_subjects_notice")
+            )
         }
 
         Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
@@ -286,24 +309,14 @@ fun TabulationScreen(viewModel: TeacherViewModel, onNavigateToMarksheet: (Int) -
                                 }
                             }
                             DataCell(CalculationUtils.formatMark(rowData.totalMarks), 64.dp)
-                            if (rowData.isIncomplete) {
-                                DataCell(
-                                    rowData.incompleteLabel,
-                                    112.dp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    localize = false,
-                                    maxLines = 2
-                                )
-                            } else {
-                                val isNoMarks = rowData.finalGrade == "-"
-                                DataCell(if (isNoMarks) "-" else rowData.finalGpa.toString(), 56.dp, color = MaterialTheme.colorScheme.tertiary, localize = false)
-                                DataCell(
-                                    rowData.finalGrade,
-                                    56.dp,
-                                    color = if (rowData.finalGpa == 0.0 && !isNoMarks) FailRed else MaterialTheme.colorScheme.onSurface,
-                                    localize = false
-                                )
-                            }
+                            val isNoMarks = rowData.finalGrade == "-"
+                            DataCell(if (isNoMarks) "-" else rowData.finalGpa.toString(), 56.dp, color = MaterialTheme.colorScheme.tertiary, localize = false)
+                            DataCell(
+                                rowData.finalGrade,
+                                56.dp,
+                                color = if (rowData.finalGpa == 0.0 && !isNoMarks) FailRed else MaterialTheme.colorScheme.onSurface,
+                                localize = false
+                            )
                             DataCell(if (rowData.meritPosition <= 0) "-" else rowData.meritPosition.toString(), 64.dp)
                         }
                     }

@@ -43,7 +43,7 @@ fun MeritListScreen(viewModel: TeacherViewModel, onBack: () -> Unit) {
     val allSubjectsRaw by viewModel.allSubjects.collectAsStateWithLifecycle()
     
     val sortedStudents = tabulationData
-        .filter { !it.isIncomplete && it.finalGrade != "-" && it.meritPosition > 0 }
+        .filter { it.finalGrade != "-" && it.meritPosition > 0 }
         .sortedBy { it.meritPosition }
     
     var selectedTab by remember { mutableIntStateOf(0) }

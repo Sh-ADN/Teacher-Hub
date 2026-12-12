@@ -1,5 +1,6 @@
 package com.abutorab.teacher.hub.domain
 
+import com.abutorab.teacher.hub.data.CalculationUtils
 import com.abutorab.teacher.hub.data.MarkEntity
 import com.abutorab.teacher.hub.data.SubjectEntity
 
@@ -46,14 +47,7 @@ fun describeFullWrittenImpact(
     var totalHiddenMarks = 0
 
     subjects.forEach { subject ->
-        val isFifty = subject.id == "154" ||
-            subject.title.contains("ICT", true) ||
-            subject.title.contains("Information", true) ||
-            subject.id == "102" ||
-            (subject.title.contains("Bangla", true) && subject.title.contains("2nd", true)) ||
-            (subject.title.contains("বাংলা", true) && subject.title.contains("২য়", true)) ||
-            subject.id == "108" ||
-            (subject.title.contains("English", true) && subject.title.contains("2nd", true))
+        val isFifty = CalculationUtils.isFiftyMarkSubject(subject.id, subject.title)
 
         val targetMax = if (isFifty) 50 else 100
         val targetPass = if (isFifty) 17 else 33

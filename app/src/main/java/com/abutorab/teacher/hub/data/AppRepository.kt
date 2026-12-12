@@ -32,17 +32,6 @@ class AppRepository(
         }
     }
 
-    private fun isFiftyMarkSubject(id: String, title: String): Boolean {
-        return id == "154" ||
-            title.contains("ICT", true) ||
-            title.contains("Information", true) ||
-            id == "102" ||
-            (title.contains("Bangla", true) && title.contains("2nd", true)) ||
-            (title.contains("বাংলা", true) && title.contains("২য়", true)) ||
-            id == "108" ||
-            (title.contains("English", true) && title.contains("2nd", true))
-    }
-
     suspend fun ensurePredefinedSubjectsExist() {
         val existingSubjects = dao.getAllSubjectsOnce()
         val existingIds = existingSubjects.map { it.id }.toSet()
@@ -51,7 +40,7 @@ class AppRepository(
 
         com.abutorab.teacher.hub.domain.PREDEFINED_SUBJECTS.forEach { predefined ->
             if (predefined.id !in existingIds && predefined.id !in deletedSubjectIds) {
-                val isFifty = isFiftyMarkSubject(predefined.id, predefined.title)
+                val isFifty = CalculationUtils.isFiftyMarkSubject(predefined.id, predefined.title)
                 val maxWritten = if (isFifty) 50 else 100
                 val passMarks = if (isFifty) 17 else 33
 
@@ -82,7 +71,7 @@ class AppRepository(
         val existingSubjects = dao.getAllSubjectsOnce()
         val now = System.currentTimeMillis()
         val updated = existingSubjects.map { subj ->
-            val isFifty = isFiftyMarkSubject(subj.id, subj.title)
+            val isFifty = CalculationUtils.isFiftyMarkSubject(subj.id, subj.title)
             val targetMax = if (isFifty) 50 else 100
             val targetPass = if (isFifty) 17 else 33
             subj.copy(

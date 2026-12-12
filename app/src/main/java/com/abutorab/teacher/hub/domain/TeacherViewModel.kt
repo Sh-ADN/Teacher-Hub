@@ -24,6 +24,7 @@ import com.abutorab.teacher.hub.sync.TeacherBackup
 import com.abutorab.teacher.hub.sync.isClockSuspicious
 import com.abutorab.teacher.hub.sync.isOfflineOrTimeout
 import com.abutorab.teacher.hub.sync.shouldAutoRetry
+import com.abutorab.teacher.hub.sync.shouldForceFullSync
 import com.abutorab.teacher.hub.util.ThemePreference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -198,6 +199,20 @@ class TeacherViewModel(
 
     private fun hasSyncCursor(): Boolean =
         userPrefs.contains("pull_cursor") && userPrefs.contains("last_push_time")
+
+    private fun canRunIncrementalSync(): Boolean {
+        if (!hasSyncCursor()) return false
+        val lastPushTimeMs = userPrefs.getLong("last_push_time", 0L)
+        val pullCursorMs = userPrefs.getLong("pull_cursor", 0L)
+        if (shouldForceFullSync(lastPushTimeMs, pullCursorMs, System.currentTimeMillis())) {
+            userPrefs.edit()
+                .remove("pull_cursor")
+                .remove("last_push_time")
+                .apply()
+            return false
+        }
+        return true
+    }
 
     private suspend fun runFullSync(uid: String, failureFallback: String = "Sync failed"): Result<Unit> =
         syncMutex.withLock {
@@ -457,7 +472,7 @@ class TeacherViewModel(
             _wipeCheckState.value = WipeCheckState.UploadingBeforeWipe(PendingWipeAction.SIGN_OUT_AND_CLEAR)
             val uid = authManager.getCurrentUser()?.uid
             val uploadOk = if (uid != null) {
-                if (hasSyncCursor()) {
+                if (canRunIncrementalSync()) {
                     runIncrementalSync(uid, "Upload failed").isSuccess
                 } else {
                     runFullSync(uid, "Upload failed").isSuccess
@@ -490,7 +505,7 @@ class TeacherViewModel(
             _wipeCheckState.value = WipeCheckState.UploadingBeforeWipe(PendingWipeAction.SWITCH_ACCOUNT_AND_CLEAR)
             val lastUid = userPrefs.getString("last_signed_in_uid", null)
             val uploadOk = if (lastUid == null || lastUid == user.uid) {
-                if (hasSyncCursor()) {
+                if (canRunIncrementalSync()) {
                     runIncrementalSync(user.uid, "Upload failed").isSuccess
                 } else {
                     runFullSync(user.uid, "Upload failed").isSuccess
@@ -617,7 +632,7 @@ class TeacherViewModel(
     fun triggerManualSync() {
         val user = authManager.getCurrentUser() ?: return
         viewModelScope.launch {
-            if (hasSyncCursor()) {
+            if (canRunIncrementalSync()) {
                 runIncrementalSync(user.uid, "Sync failed")
             } else {
                 runFullSync(user.uid, "Sync failed")
@@ -799,6 +814,11 @@ class TeacherViewModel(
                 }
 
                 checkDeviceClock(newestSeen)
+                userPrefs.edit()
+                    .remove("pull_cursor")
+                    .remove("last_push_time")
+                    .apply()
+                markUnsyncedChanges()
                 _userMessages.tryEmit(
                     "Backup restored: ${backup.students.size} students, ${backup.marks.size} marks, ${backup.subjects.size} subjects."
                 )
@@ -944,7 +964,7 @@ class TeacherViewModel(
                     val lastFullSyncTime = userPrefs.getLong("last_full_sync_time", 0L)
                     val twelveHoursMs = 12L * 60L * 60L * 1000L
                     if (System.currentTimeMillis() - lastFullSyncTime >= twelveHoursMs) {
-                        if (hasSyncCursor()) {
+                        if (canRunIncrementalSync()) {
                             runIncrementalSync(uid, "Startup sync failed")
                         } else {
                             runFullSync(uid, "Startup sync failed")

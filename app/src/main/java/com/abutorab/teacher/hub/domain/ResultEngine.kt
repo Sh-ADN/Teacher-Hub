@@ -5,6 +5,24 @@ import com.abutorab.teacher.hub.data.MarkEntity
 import com.abutorab.teacher.hub.data.StudentEntity
 import com.abutorab.teacher.hub.data.SubjectEntity
 
+private fun subjectIdsWithEnteredMarks(
+    subjects: List<SubjectEntity>,
+    resultsByRoll: Collection<Map<String, SubjectResult>>
+): Set<String> = subjects
+    .filter { subj ->
+        resultsByRoll.any { results -> results[subj.id]?.isEntered == true }
+    }
+    .map { it.id }
+    .toSet()
+
+fun subjectsWithoutMarks(
+    subjects: List<SubjectEntity>,
+    results: List<TabulationRow>
+): List<SubjectEntity> {
+    val withMarks = subjectIdsWithEnteredMarks(subjects, results.map { it.results })
+    return subjects.filter { it.id !in withMarks }
+}
+
 fun buildTabulation(
     subjects: List<SubjectEntity>,
     students: List<StudentEntity>,
@@ -25,7 +43,7 @@ fun buildTabulation(
     val english1Subj = subjects.find { it.title.contains("english", true) && it.title.contains("1st", true) }
     val english2Subj = subjects.find { it.title.contains("english", true) && it.title.contains("2nd", true) }
 
-    val studentResultsByRoll = students.associate { student ->
+    val rawResultsByRoll = students.associate { student ->
         // Build full results map ensuring every subject exists (even if missing/null)
         val results = subjects.associate { subj ->
             val key = Pair(student.rollNumber, subj.id)
@@ -47,27 +65,26 @@ fun buildTabulation(
         student.rollNumber to results
     }
 
-    val expectedSubjectIds = subjects
-        .filter { subj ->
-            studentResultsByRoll.values.any { results -> results[subj.id]?.isEntered == true }
-        }
-        .map { it.id }
-        .toMutableSet()
+    val hasMarksForSubject: Set<String> = subjectIdsWithEnteredMarks(subjects, rawResultsByRoll.values)
 
-    if (bangla1Subj != null && bangla2Subj != null) {
-        if (bangla1Subj.id in expectedSubjectIds || bangla2Subj.id in expectedSubjectIds) {
-            expectedSubjectIds.add(bangla1Subj.id)
-            expectedSubjectIds.add(bangla2Subj.id)
+    val studentResultsByRoll = rawResultsByRoll.mapValues { (_, rawResults) ->
+        rawResults.mapValues { (subjId, sr) ->
+            if (subjId in hasMarksForSubject && !sr.isEntered) {
+                if (isSomonnito) {
+                    SubjectResult(sr.subject, null, null, null, exactTotal = 0.0)
+                } else {
+                    SubjectResult(
+                        subject = sr.subject,
+                        mcq = if (sr.subject.hasMcq) 0 else null,
+                        written = if (sr.subject.hasWritten) 0 else null,
+                        practical = if (sr.subject.hasPractical) 0 else null
+                    )
+                }
+            } else {
+                sr
+            }
         }
     }
-    if (english1Subj != null && english2Subj != null) {
-        if (english1Subj.id in expectedSubjectIds || english2Subj.id in expectedSubjectIds) {
-            expectedSubjectIds.add(english1Subj.id)
-            expectedSubjectIds.add(english2Subj.id)
-        }
-    }
-
-    val expectedCount = expectedSubjectIds.size
 
     val tabulationRows = students.map { student ->
         val results = studentResultsByRoll[student.rollNumber] ?: emptyMap()
@@ -152,14 +169,10 @@ fun buildTabulation(
             }
         }
 
-        val enteredCount = expectedSubjectIds.count { id -> results[id]?.isEntered == true }
-        val isIncomplete = expectedCount > 0 && enteredCount in 1 until expectedCount
-
         var finalGpa = 0.0
-        var finalGrade = if (normalSubjectCount == 0 || isIncomplete) "-" else "F"
-        val finalFailedCount = if (isIncomplete) 0 else failedSubjectCount
+        var finalGrade = if (normalSubjectCount == 0 || totalMarks == 0.0) "-" else "F"
 
-        if (!isIncomplete && failedSubjectCount == 0 && normalSubjectCount > 0) {
+        if (totalMarks > 0.0 && failedSubjectCount == 0 && normalSubjectCount > 0) {
             finalGpa = calculateTruncatedGpa(totalPoints, normalSubjectCount)
 
             finalGrade = when {
@@ -179,10 +192,7 @@ fun buildTabulation(
             totalMarks = totalMarks,
             finalGpa = finalGpa,
             finalGrade = finalGrade,
-            failedSubjectCount = finalFailedCount,
-            isIncomplete = isIncomplete,
-            enteredSubjectCount = enteredCount,
-            expectedSubjectCount = expectedCount
+            failedSubjectCount = failedSubjectCount
         )
     }
 

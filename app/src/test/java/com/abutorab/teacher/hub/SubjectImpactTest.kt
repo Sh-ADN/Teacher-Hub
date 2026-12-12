@@ -1,10 +1,13 @@
 package com.abutorab.teacher.hub
 
+import com.abutorab.teacher.hub.data.CalculationUtils
 import com.abutorab.teacher.hub.data.MarkEntity
 import com.abutorab.teacher.hub.data.SubjectEntity
 import com.abutorab.teacher.hub.domain.describeFullWrittenImpact
 import com.abutorab.teacher.hub.domain.describeImpact
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SubjectImpactTest {
@@ -151,5 +154,19 @@ class SubjectImpactTest {
 
         assertEquals(2, summary.changedSubjectCount)
         assertEquals(3, summary.totalHiddenMarks)
+    }
+
+    @Test
+    fun isFiftyMarkSubjectMatchesIdsAndTitles() {
+        assertTrue(CalculationUtils.isFiftyMarkSubject("102", "Custom"))
+        assertTrue(CalculationUtils.isFiftyMarkSubject("108", "Custom"))
+        assertTrue(CalculationUtils.isFiftyMarkSubject("154", "Custom"))
+        assertTrue(CalculationUtils.isFiftyMarkSubject("999", "Information and Communication Technology"))
+        assertTrue(CalculationUtils.isFiftyMarkSubject("999", "ICT"))
+        assertTrue(CalculationUtils.isFiftyMarkSubject("999", "Bangla 2nd Paper"))
+        assertTrue(CalculationUtils.isFiftyMarkSubject("999", "বাংলা ২য় পত্র"))
+        assertTrue(CalculationUtils.isFiftyMarkSubject("999", "English 2nd Paper"))
+        assertFalse(CalculationUtils.isFiftyMarkSubject("101", "Bangla 1st Paper"))
+        assertFalse(CalculationUtils.isFiftyMarkSubject("107", "English 1st Paper"))
     }
 }

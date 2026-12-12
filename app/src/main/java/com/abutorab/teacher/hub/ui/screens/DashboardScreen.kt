@@ -13,14 +13,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.abutorab.teacher.hub.data.CalculationUtils
 import com.abutorab.teacher.hub.domain.PREDEFINED_SUBJECTS
 import com.abutorab.teacher.hub.domain.TeacherViewModel
 import com.abutorab.teacher.hub.domain.TabulationRow
+import com.abutorab.teacher.hub.domain.subjectsWithoutMarks
 import com.abutorab.teacher.hub.util.NumeralFormat
 
 data class SubjectStatInfo(
@@ -35,11 +38,8 @@ fun DashboardScreen(viewModel: TeacherViewModel, onNavigateToMeritList: () -> Un
     val allSubjectsRaw by viewModel.allSubjects.collectAsStateWithLifecycle()
 
     val totalStudents = tabulationData.size
-    val incompleteCount = remember(tabulationData) {
-        tabulationData.count { it.isIncomplete }
-    }
     val evaluatedStudents = remember(tabulationData) {
-        tabulationData.filter { !it.isIncomplete && it.finalGrade != "-" }
+        tabulationData.filter { it.finalGrade != "-" }
     }
     val totalPassed = remember(evaluatedStudents) { evaluatedStudents.count { it.failedSubjectCount == 0 } }
     val totalFailed = remember(evaluatedStudents) { evaluatedStudents.count { it.failedSubjectCount > 0 } }
@@ -97,6 +97,17 @@ fun DashboardScreen(viewModel: TeacherViewModel, onNavigateToMeritList: () -> Un
 
     val hardestSubject = subjectStats.lastOrNull()
 
+    val sortedSubjects = remember(allSubjectsRaw) {
+        allSubjectsRaw.sortedBy { subj ->
+            val idx = PREDEFINED_SUBJECTS.indexOfFirst { it.id == subj.id }
+            if (idx == -1) Int.MAX_VALUE else idx
+        }
+    }
+    val missingSubjectNames = remember(tabulationData, sortedSubjects) {
+        subjectsWithoutMarks(sortedSubjects, tabulationData)
+            .joinToString(", ") { bengaliSubjectLabel(it.id, it.title) }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surfaceVariant
     ) { paddingValues ->
@@ -112,6 +123,18 @@ fun DashboardScreen(viewModel: TeacherViewModel, onNavigateToMeritList: () -> Un
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (missingSubjectNames.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "No marks entered yet for: $missingSubjectNames",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("dashboard_missing_subjects_notice")
+                    )
+                }
+            }
             item {
                 Text("Core Summary", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
             }
@@ -133,25 +156,12 @@ fun DashboardScreen(viewModel: TeacherViewModel, onNavigateToMeritList: () -> Un
                         StatCard("Highest Mark", CalculationUtils.formatMark(highestMark), Modifier.weight(1f))
                         StatCard("Class Avg GPA", "%.2f".format(classAvgGpa), Modifier.weight(1f))
                     }
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "Incomplete: $incompleteCount",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 16.dp)
-                        )
-                    }
                 }
             }
             if (totalStudents > evaluatedStudents.size) {
                 item {
                     Text(
-                        "${totalStudents - evaluatedStudents.size} student(s) incomplete or not yet graded — excluded from the stats above",
+                        "${totalStudents - evaluatedStudents.size} student(s) not yet graded — excluded from the stats above",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

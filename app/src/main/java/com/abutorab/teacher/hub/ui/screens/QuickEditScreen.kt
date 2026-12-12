@@ -93,7 +93,7 @@ fun QuickEditScreen(viewModel: TeacherViewModel) {
                     return@launch
                 } catch (_: Exception) {
                     isScanning = false
-                    Toast.makeText(context, "This photo is too large. Try a smaller photo.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "Could not read this photo. Try another one.", Toast.LENGTH_LONG).show()
                     return@launch
                 }
 

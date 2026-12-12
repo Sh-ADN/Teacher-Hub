@@ -1,5 +1,6 @@
 package com.abutorab.teacher.hub.ui.screens
 
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -44,6 +45,7 @@ import com.abutorab.teacher.hub.pdf.isMarksheetComponentFailed
 import com.abutorab.teacher.hub.util.NumeralFormat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -67,6 +69,7 @@ fun MarksheetScreen(viewModel: TeacherViewModel) {
     var pendingSingleRow by remember { mutableStateOf<TabulationRow?>(null) }
     val exportProgressFlow = remember { MutableStateFlow<Pair<Int, Int>?>(null) }
     val exportProgress by exportProgressFlow.collectAsStateWithLifecycle()
+    var exportJob by remember { mutableStateOf<Job?>(null) }
 
     val createSinglePdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
@@ -97,9 +100,10 @@ fun MarksheetScreen(viewModel: TeacherViewModel) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                Log.e("MarksheetScreen", "Single marksheet PDF export failed: ${e::class.java.simpleName}")
                 Toast.makeText(
                     context,
-                    "Could not save PDF: ${e.message ?: "Write failed"}",
+                    "Could not save the PDF. Please try again.",
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -120,7 +124,8 @@ fun MarksheetScreen(viewModel: TeacherViewModel) {
         val yearSnapshot = selectedYearInt
         val schoolNameSnapshot = schoolName
 
-        coroutineScope.launch {
+        exportJob?.cancel()
+        exportJob = coroutineScope.launch {
             exportProgressFlow.value = 0 to rowsSnapshot.size
             try {
                 withContext(Dispatchers.IO) {
@@ -139,15 +144,18 @@ fun MarksheetScreen(viewModel: TeacherViewModel) {
                 }
                 Toast.makeText(context, "PDF saved", Toast.LENGTH_SHORT).show()
             } catch (e: CancellationException) {
+                Toast.makeText(context, "Export cancelled", Toast.LENGTH_SHORT).show()
                 throw e
             } catch (e: Exception) {
+                Log.e("MarksheetScreen", "All marksheets PDF export failed: ${e::class.java.simpleName}")
                 Toast.makeText(
                     context,
-                    "Could not save PDF: ${e.message ?: "Write failed"}",
+                    "Could not save the PDF. Please try again.",
                     Toast.LENGTH_LONG
                 ).show()
             } finally {
                 exportProgressFlow.value = null
+                exportJob = null
             }
         }
     }
@@ -318,7 +326,15 @@ fun MarksheetScreen(viewModel: TeacherViewModel) {
                         )
                     }
                 },
-                confirmButton = {}
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(
+                        onClick = { exportJob?.cancel() },
+                        modifier = Modifier.testTag("cancel_marksheets_pdf_button")
+                    ) {
+                        Text("Cancel")
+                    }
+                }
             )
         }
 
@@ -397,34 +413,17 @@ fun MarksheetCard(
                         value = CalculationUtils.formatMark(row.totalMarks),
                         localize = true
                     )
-                    if (row.isIncomplete) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                row.incompleteLabel,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-                            Text(
-                                "GPA / Grade",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    } else {
-                        SummaryStat(
-                            label = "GPA",
-                            value = if (isNoMarks) "-" else "%.2f".format(row.finalGpa),
-                            localize = false
-                        )
-                        SummaryStat(
-                            label = "Grade",
-                            value = if (row.failedSubjectCount > 0) "${row.failedSubjectCount}F" else row.finalGrade,
-                            valueColor = if (row.failedSubjectCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
-                            localize = false
-                        )
-                    }
+                    SummaryStat(
+                        label = "GPA",
+                        value = if (isNoMarks) "-" else "%.2f".format(row.finalGpa),
+                        localize = false
+                    )
+                    SummaryStat(
+                        label = "Grade",
+                        value = if (!isNoMarks && row.failedSubjectCount > 0) "${row.failedSubjectCount}F" else row.finalGrade,
+                        valueColor = if (!isNoMarks && row.failedSubjectCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
+                        localize = false
+                    )
                     SummaryStat(
                         label = "Rank",
                         value = if (row.meritPosition <= 0) "-" else row.meritPosition.toString(),

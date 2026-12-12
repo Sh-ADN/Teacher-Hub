@@ -7,6 +7,7 @@ import com.abutorab.teacher.hub.domain.assignMeritPositions
 import com.abutorab.teacher.hub.domain.buildTabulation
 import com.abutorab.teacher.hub.domain.calculateGrade
 import com.abutorab.teacher.hub.domain.calculateTruncatedGpa
+import com.abutorab.teacher.hub.domain.subjectsWithoutMarks
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -104,43 +105,68 @@ class ResultEngineTest {
     }
 
     @Test
-    fun blankExpectedSubjectMarksStudentIncompleteWithNoGpaGradeOrRank() {
+    fun subjectWithNoMarksForAnyoneIsIgnoredAndNotCountedAsFail() {
         val math = subject("109", "Mathematics")
         val science = subject("127", "Science")
-        val religion = subject("111", "Religion") // blank for everyone -> not expected
-        val students = listOf(student(1, "Missing Science"), student(2, "Complete"))
+        val religion = subject("111", "Religion") // nobody has marks
+        val students = listOf(student(1))
         val marks = listOf(
             mark(1, "109", 80),
-            mark(1, "127", null), // blank entry
+            mark(1, "127", 85)
+        )
+
+        val row = buildTabulation(
+            subjects = listOf(math, science, religion),
+            students = students,
+            marks = marks,
+            term = "ARDHOBARSHIK"
+        ).single()
+
+        assertTrue(row.results["109"]!!.isEntered)
+        assertTrue(row.results["127"]!!.isEntered)
+        assertFalse(row.results["111"]!!.isEntered)
+        assertEquals(0, row.failedSubjectCount)
+        assertEquals(165.0, row.totalMarks, 0.001)
+        assertEquals(5.0, row.finalGpa, 0.001)
+        assertEquals("A+", row.finalGrade)
+        assertEquals(1, row.meritPosition)
+    }
+
+    @Test
+    fun blankMarkInSubjectWithClassMarksCountsAsZeroAndFail() {
+        val math = subject("109", "Mathematics")
+        val science = subject("127", "Science")
+        val students = listOf(student(1, "Blank Science"), student(2, "Complete"))
+        val marks = listOf(
+            mark(1, "109", 80),
             mark(2, "109", 70),
             mark(2, "127", 75)
         )
 
         val rowsByRoll = buildTabulation(
-            subjects = listOf(math, science, religion),
+            subjects = listOf(math, science),
             students = students,
             marks = marks,
             term = "ARDHOBARSHIK"
         ).associateBy { it.student.rollNumber }
 
-        val incompleteRow = rowsByRoll[1]!!
-        assertTrue(incompleteRow.results["109"]!!.isEntered)
-        assertFalse(incompleteRow.results["127"]!!.isEntered)
-        assertFalse(incompleteRow.results["111"]!!.isEntered)
-        assertTrue(incompleteRow.isIncomplete)
-        assertEquals(1, incompleteRow.enteredSubjectCount)
-        assertEquals(2, incompleteRow.expectedSubjectCount)
-        assertEquals("Incomplete (1 of 2)", incompleteRow.incompleteLabel)
-        assertEquals(80.0, incompleteRow.totalMarks, 0.001)
-        assertEquals(0.0, incompleteRow.finalGpa, 0.001)
-        assertEquals("-", incompleteRow.finalGrade)
-        assertEquals(0, incompleteRow.meritPosition)
+        val roll1 = rowsByRoll[1]!!
+        val scienceRes = roll1.results["127"]!!
+        assertTrue(scienceRes.isEntered)
+        assertEquals(0, scienceRes.written)
+        assertEquals(0.0, scienceRes.total, 0.001)
+        assertEquals("F", scienceRes.grade.letter)
+        assertEquals(0.0, scienceRes.grade.point, 0.001)
+        assertEquals(80.0, roll1.totalMarks, 0.001)
+        assertEquals(1, roll1.failedSubjectCount)
+        assertEquals(0.0, roll1.finalGpa, 0.001)
+        assertEquals("F", roll1.finalGrade)
+        assertEquals(2, roll1.meritPosition)
 
-        val completeRow = rowsByRoll[2]!!
-        assertFalse(completeRow.isIncomplete)
-        assertEquals(2, completeRow.enteredSubjectCount)
-        assertEquals(2, completeRow.expectedSubjectCount)
-        assertEquals(1, completeRow.meritPosition)
+        val roll2 = rowsByRoll[2]!!
+        assertEquals(0, roll2.failedSubjectCount)
+        assertEquals("A", roll2.finalGrade)
+        assertEquals(1, roll2.meritPosition)
     }
 
     @Test
@@ -383,50 +409,140 @@ class ResultEngineTest {
     }
 
     @Test
-    fun combinedPairIsExpectedIfEitherPaperHasMarkAndCompletesWhenMissingMarkEntered() {
+    fun studentWithNoMarksAnywhereGetsDashZeroPositionAndFailedCountForMarkedSubjects() {
+        val math = subject("109", "Mathematics")
+        val science = subject("127", "Science")
+        val religion = subject("111", "Religion") // unmarked everywhere
+        val subjects = listOf(math, science, religion)
+
+        val students = listOf(student(1, "No Marks"), student(2, "Marked"))
+        val marks = listOf(
+            mark(2, "109", 80),
+            mark(2, "127", 85)
+        )
+
+        val byRoll = buildTabulation(
+            subjects = subjects,
+            students = students,
+            marks = marks,
+            term = "ARDHOBARSHIK"
+        ).associateBy { it.student.rollNumber }
+
+        val blankStudent = byRoll[1]!!
+        assertEquals(0.0, blankStudent.totalMarks, 0.001)
+        assertEquals(0.0, blankStudent.finalGpa, 0.001)
+        assertEquals("-", blankStudent.finalGrade)
+        assertEquals(0, blankStudent.meritPosition)
+        assertEquals(2, blankStudent.failedSubjectCount)
+    }
+
+    @Test
+    fun studentWithAllExplicitZerosGetsDashZeroPositionAndFailedCountForMarkedSubjects() {
+        val math = subject("109", "Mathematics")
+        val science = subject("127", "Science")
+        val religion = subject("111", "Religion") // unmarked everywhere
+        val subjects = listOf(math, science, religion)
+
+        val students = listOf(student(1, "All Zeros"), student(2, "All Blank"))
+        val marks = listOf(
+            mark(1, "109", 0),
+            mark(1, "127", 0)
+        )
+
+        val byRoll = buildTabulation(
+            subjects = subjects,
+            students = students,
+            marks = marks,
+            term = "ARDHOBARSHIK"
+        ).associateBy { it.student.rollNumber }
+
+        val zeroStudent = byRoll[1]!!
+        val blankStudent = byRoll[2]!!
+        assertEquals(0.0, zeroStudent.totalMarks, 0.001)
+        assertEquals(0.0, zeroStudent.finalGpa, 0.001)
+        assertEquals("-", zeroStudent.finalGrade)
+        assertEquals(0, zeroStudent.meritPosition)
+        assertEquals(2, zeroStudent.failedSubjectCount)
+
+        assertEquals(blankStudent.totalMarks, zeroStudent.totalMarks, 0.001)
+        assertEquals(blankStudent.finalGpa, zeroStudent.finalGpa, 0.001)
+        assertEquals(blankStudent.finalGrade, zeroStudent.finalGrade)
+        assertEquals(blankStudent.meritPosition, zeroStudent.meritPosition)
+        assertEquals(blankStudent.failedSubjectCount, zeroStudent.failedSubjectCount)
+    }
+
+    @Test
+    fun pairWithOnlyBangla1stMarkedIsGradedAlone() {
         val bangla1 = subject("101", "Bangla 1st Paper", maxMarks = 100, passMarks = 33)
         val bangla2 = subject("102", "Bangla 2nd Paper", maxMarks = 50, passMarks = 17)
         val subjects = listOf(bangla1, bangla2)
         val students = listOf(student(1))
 
-        // Only Bangla 1st has a mark -> combined pair makes both 101 and 102 expected -> Incomplete (1 of 2)
-        val initial = buildTabulation(
+        val row = buildTabulation(
             subjects = subjects,
             students = students,
             marks = listOf(mark(1, "101", 65)),
             term = "ARDHOBARSHIK"
         ).single()
 
-        assertTrue(initial.isIncomplete)
-        assertEquals("Incomplete (1 of 2)", initial.incompleteLabel)
-        assertEquals(65.0, initial.totalMarks, 0.001)
-        assertEquals(0.0, initial.finalGpa, 0.001)
-        assertEquals("-", initial.finalGrade)
-        assertEquals(0, initial.meritPosition)
-
-        // Entering the missing Bangla 2nd paper immediately makes the student complete and ranked
-        val completed = buildTabulation(
-            subjects = subjects,
-            students = students,
-            marks = listOf(mark(1, "101", 65), mark(1, "102", 40)),
-            term = "ARDHOBARSHIK"
-        ).single()
-
-        assertFalse(completed.isIncomplete)
-        assertEquals(105.0, completed.totalMarks, 0.001)
-        assertEquals(4.0, completed.finalGpa, 0.001)
-        assertEquals("A", completed.finalGrade)
-        assertEquals(1, completed.meritPosition)
+        assertTrue(row.results["101"]!!.isEntered)
+        assertFalse(row.results["102"]!!.isEntered)
+        assertEquals(65.0, row.totalMarks, 0.001)
+        assertEquals(0, row.failedSubjectCount)
+        assertEquals(3.5, row.finalGpa, 0.001)
+        assertEquals("A-", row.finalGrade)
+        assertEquals(1, row.meritPosition)
     }
 
     @Test
-    fun somonnitoExpectedAndIncompleteRulesCheckEitherTerm() {
+    fun pairWithBothPapersMarkedTreatsBlankPaper2AsZeroCombinedAgainst150() {
+        val bangla1 = subject("101", "Bangla 1st Paper", maxMarks = 100, passMarks = 33)
+        val bangla2 = subject("102", "Bangla 2nd Paper", maxMarks = 50, passMarks = 17)
+        val subjects = listOf(bangla1, bangla2)
+        val students = listOf(
+            student(1, "Paper 2 Blank Pass"),
+            student(2, "Paper 2 Blank Fail"),
+            student(3, "Both Entered")
+        )
+        val marks = listOf(
+            mark(1, "101", 65),
+            mark(2, "101", 40),
+            mark(3, "101", 60),
+            mark(3, "102", 40)
+        )
+
+        val byRoll = buildTabulation(
+            subjects = subjects,
+            students = students,
+            marks = marks,
+            term = "ARDHOBARSHIK"
+        ).associateBy { it.student.rollNumber }
+
+        // Roll 1: 65 + 0 = 65 / 150 (43.3%, >= 50 pass) -> C (2.0)
+        val roll1 = byRoll[1]!!
+        assertTrue(roll1.results["102"]!!.isEntered)
+        assertEquals(0.0, roll1.results["102"]!!.total, 0.001)
+        assertEquals(65.0, roll1.totalMarks, 0.001)
+        assertEquals(0, roll1.failedSubjectCount)
+        assertEquals(2.0, roll1.finalGpa, 0.001)
+        assertEquals("C", roll1.finalGrade)
+
+        // Roll 2: 40 + 0 = 40 / 150 (< 50 pass) -> F (0.0)
+        val roll2 = byRoll[2]!!
+        assertEquals(40.0, roll2.totalMarks, 0.001)
+        assertEquals(1, roll2.failedSubjectCount)
+        assertEquals(0.0, roll2.finalGpa, 0.001)
+        assertEquals("F", roll2.finalGrade)
+    }
+
+    @Test
+    fun somonnitoSubjectWithMarkInEitherTermMakesBlankStudentsZeroAndFail() {
         val math = subject("109", "Mathematics")
         val science = subject("127", "Science")
         val ict = subject("154", "Information and Communication Technology", maxMarks = 50, passMarks = 17)
         val subjects = listOf(math, science, ict)
 
-        val students = listOf(student(1, "Only Ardho in Science"), student(2, "Missing Science in Both"))
+        val students = listOf(student(1, "Has Science in Ardho"), student(2, "Missing Science in Both"))
         val ardhoMarks = listOf(
             mark(1, "109", 80, term = "ARDHOBARSHIK"),
             mark(1, "127", 70, term = "ARDHOBARSHIK"),
@@ -447,78 +563,150 @@ class ResultEngineTest {
             ardhoPercent = 50
         ).associateBy { it.student.rollNumber }
 
-        // ICT has no mark in either term -> expectedCount = 2 (math, science)
-        // Roll 1 has science in Ardho only -> counts as entered in Somonnito -> complete (2 of 2)
-        assertFalse(byRoll[1]!!.isIncomplete)
-        assertEquals(2, byRoll[1]!!.expectedSubjectCount)
+        // ICT has no mark in either term -> ignored
+        assertFalse(byRoll[1]!!.results["154"]!!.isEntered)
+        assertFalse(byRoll[2]!!.results["154"]!!.isEntered)
+
+        // Roll 1 has math (80) and science (35) -> pass
+        assertEquals(0, byRoll[1]!!.failedSubjectCount)
         assertEquals(1, byRoll[1]!!.meritPosition)
 
-        // Roll 2 has math in both terms, science in neither -> Incomplete (1 of 2)
-        assertTrue(byRoll[2]!!.isIncomplete)
-        assertEquals("Incomplete (1 of 2)", byRoll[2]!!.incompleteLabel)
-        assertEquals(90.0, byRoll[2]!!.totalMarks, 0.001)
-        assertEquals(0.0, byRoll[2]!!.finalGpa, 0.001)
-        assertEquals("-", byRoll[2]!!.finalGrade)
-        assertEquals(0, byRoll[2]!!.meritPosition)
+        // Roll 2 has science blank in both terms -> treated as 0.0 and F
+        val roll2 = byRoll[2]!!
+        assertTrue(roll2.results["127"]!!.isEntered)
+        assertEquals(0.0, roll2.results["127"]!!.total, 0.001)
+        assertEquals("F", roll2.results["127"]!!.grade.letter)
+        assertEquals(90.0, roll2.totalMarks, 0.001)
+        assertEquals(1, roll2.failedSubjectCount)
+        assertEquals(0.0, roll2.finalGpa, 0.001)
+        assertEquals("F", roll2.finalGrade)
+        assertEquals(2, roll2.meritPosition)
     }
 
     @Test
-    fun enteredZeroCountsAsEnteredAndIncompleteStudentsAreExcludedFromMeritPositions() {
+    fun clearedRecordWithAllNullFieldsDoesNotMakeSubjectCount() {
         val math = subject("109", "Mathematics")
         val science = subject("127", "Science")
-        val bgs = subject("150", "Bangladesh and Global Studies")
-        val subjects = listOf(math, science, bgs)
-
-        val students = listOf(
-            student(1, "Complete Passed"),
-            student(2, "Incomplete High Partial"),
-            student(3, "Complete Failed With Zero"),
-            student(4, "No Marks At All")
-        )
+        val students = listOf(student(1))
         val marks = listOf(
-            // Roll 1: complete passed, total 180
-            mark(1, "109", 60),
-            mark(1, "127", 60),
-            mark(1, "150", 60),
-            // Roll 2: incomplete (2 of 3), high partial total 195
-            mark(2, "109", 98),
-            mark(2, "127", 97),
-            // Roll 3: complete with an entered 0 -> failed, total 170
-            mark(3, "109", 0),
-            mark(3, "127", 85),
-            mark(3, "150", 85)
-            // Roll 4: no marks
+            mark(1, "109", 80),
+            mark(1, "127", null) // saved record with all fields null
         )
 
-        val byRoll = buildTabulation(
+        val row = buildTabulation(
+            subjects = listOf(math, science),
+            students = students,
+            marks = marks,
+            term = "ARDHOBARSHIK"
+        ).single()
+
+        assertFalse(row.results["127"]!!.isEntered)
+        assertEquals(0, row.failedSubjectCount)
+        assertEquals(80.0, row.totalMarks, 0.001)
+        assertEquals(5.0, row.finalGpa, 0.001)
+        assertEquals("A+", row.finalGrade)
+    }
+
+    @Test
+    fun enteringMissingMarkImmediatelyReplacesFailWithRealGrade() {
+        val math = subject("109", "Mathematics")
+        val science = subject("127", "Science")
+        val subjects = listOf(math, science)
+        val students = listOf(student(1), student(2))
+
+        val before = buildTabulation(
+            subjects = subjects,
+            students = students,
+            marks = listOf(
+                mark(1, "109", 80),
+                mark(2, "109", 70),
+                mark(2, "127", 85)
+            ),
+            term = "ARDHOBARSHIK"
+        ).associateBy { it.student.rollNumber }[1]!!
+
+        assertEquals(1, before.failedSubjectCount)
+        assertEquals(0.0, before.finalGpa, 0.001)
+        assertEquals("F", before.finalGrade)
+
+        val after = buildTabulation(
+            subjects = subjects,
+            students = students,
+            marks = listOf(
+                mark(1, "109", 80),
+                mark(1, "127", 80),
+                mark(2, "109", 70),
+                mark(2, "127", 85)
+            ),
+            term = "ARDHOBARSHIK"
+        ).associateBy { it.student.rollNumber }[1]!!
+
+        assertEquals(0, after.failedSubjectCount)
+        assertEquals(160.0, after.totalMarks, 0.001)
+        assertEquals(5.0, after.finalGpa, 0.001)
+        assertEquals("A+", after.finalGrade)
+    }
+
+    @Test
+    fun subjectsWithoutMarksReturnsEmptyWhenEverySubjectHasAMark() {
+        val math = subject("109", "Mathematics")
+        val science = subject("127", "Science")
+        val subjects = listOf(math, science)
+        val students = listOf(student(1), student(2))
+        val marks = listOf(
+            mark(1, "109", 80),
+            mark(2, "127", 70)
+        )
+
+        val rows = buildTabulation(
             subjects = subjects,
             students = students,
             marks = marks,
             term = "ARDHOBARSHIK"
-        ).associateBy { it.student.rollNumber }
+        )
 
-        // Roll 1: rank 1
-        assertFalse(byRoll[1]!!.isIncomplete)
-        assertEquals(1, byRoll[1]!!.meritPosition)
+        assertTrue(subjectsWithoutMarks(subjects, rows).isEmpty())
+    }
 
-        // Roll 2: incomplete -> position 0, no GPA/grade, total kept
-        assertTrue(byRoll[2]!!.isIncomplete)
-        assertEquals("Incomplete (2 of 3)", byRoll[2]!!.incompleteLabel)
-        assertEquals(195.0, byRoll[2]!!.totalMarks, 0.001)
-        assertEquals(0.0, byRoll[2]!!.finalGpa, 0.001)
-        assertEquals("-", byRoll[2]!!.finalGrade)
-        assertEquals(0, byRoll[2]!!.meritPosition)
+    @Test
+    fun subjectsWithoutMarksListsExactlySubjectsNobodyHasMarksFor() {
+        val math = subject("109", "Mathematics")
+        val science = subject("127", "Science")
+        val ict = subject("154", "ICT", maxMarks = 50, passMarks = 17)
+        val subjects = listOf(math, science, ict)
+        val students = listOf(student(1), student(2))
+        val marks = listOf(
+            mark(1, "109", 80)
+        )
 
-        // Roll 3: entered 0 counts as entered -> complete failed, rank 2
-        assertFalse(byRoll[3]!!.isIncomplete)
-        assertEquals(3, byRoll[3]!!.enteredSubjectCount)
-        assertEquals(1, byRoll[3]!!.failedSubjectCount)
-        assertEquals("F", byRoll[3]!!.finalGrade)
-        assertEquals(2, byRoll[3]!!.meritPosition)
+        val rows = buildTabulation(
+            subjects = subjects,
+            students = students,
+            marks = marks,
+            term = "ARDHOBARSHIK"
+        )
 
-        // Roll 4: no marks -> stays "-", not incomplete, position 0
-        assertFalse(byRoll[4]!!.isIncomplete)
-        assertEquals("-", byRoll[4]!!.finalGrade)
-        assertEquals(0, byRoll[4]!!.meritPosition)
+        assertEquals(listOf(science, ict), subjectsWithoutMarks(subjects, rows))
+    }
+
+    @Test
+    fun subjectsWithoutMarksTreatsClearedAllNullRecordAsNoMark() {
+        val math = subject("109", "Mathematics")
+        val science = subject("127", "Science")
+        val subjects = listOf(math, science)
+        val students = listOf(student(1))
+        val marks = listOf(
+            mark(1, "109", 80),
+            mark(1, "127", null)
+        )
+
+        val rows = buildTabulation(
+            subjects = subjects,
+            students = students,
+            marks = marks,
+            term = "ARDHOBARSHIK"
+        )
+
+        assertEquals(listOf(science), subjectsWithoutMarks(subjects, rows))
     }
 }

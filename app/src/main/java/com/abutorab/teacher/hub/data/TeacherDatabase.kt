@@ -6,6 +6,8 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
+const val DB_VERSION = 6
+
 @Dao
 interface TeacherDao {
     @Query("SELECT * FROM students ORDER BY rollNumber ASC")
@@ -144,7 +146,7 @@ typealias AppDao = TeacherDao
         MarkEntity::class,
         DeletedRecordEntity::class
     ],
-    version = 6,
+    version = DB_VERSION,
     exportSchema = false
 )
 abstract class TeacherDatabase : RoomDatabase() {

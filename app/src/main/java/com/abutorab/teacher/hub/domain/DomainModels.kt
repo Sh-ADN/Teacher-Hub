@@ -34,14 +34,10 @@ data class TabulationRow(
     val finalGpa: Double,
     val finalGrade: String,
     val failedSubjectCount: Int = 0,
-    val meritPosition: Int = 0,
-    val isIncomplete: Boolean = false,
-    val enteredSubjectCount: Int = 0,
-    val expectedSubjectCount: Int = 0
+    val meritPosition: Int = 0
 ) {
     val gpa: Double get() = finalGpa
     val grade: String get() = finalGrade
-    val incompleteLabel: String get() = "Incomplete ($enteredSubjectCount of $expectedSubjectCount)"
     val subjectMarksMap: Map<String, MarkEntity?>
         get() = results.mapValues { (_, res) ->
             if (res.isEntered) {
