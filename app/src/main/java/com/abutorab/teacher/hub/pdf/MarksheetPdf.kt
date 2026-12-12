@@ -10,6 +10,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -162,68 +163,76 @@ object MarksheetPdf {
         exportedAtMs: Long = System.currentTimeMillis(),
         onProgress: ((current: Int, total: Int) -> Unit)? = null
     ) {
-        if (rows.isEmpty()) {
-            throw IllegalArgumentException("No student marksheets available to export.")
-        }
-
-        val document = PdfDocument()
-        val logoBitmap = loadLogoBitmap(context)
         try {
-            val usableWidth = PAGE_WIDTH_PT - (MARGIN_X_PT * 2f)
-            val termText = when (term) {
-                "ARDHOBARSHIK" -> "অর্ধবার্ষিক"
-                "BARSHIK" -> "বার্ষিক"
-                "SOMONNITO" -> "সমন্বিত"
-                else -> term
+            if (rows.isEmpty()) {
+                throw IllegalArgumentException("No student marksheets available to export.")
             }
-            val printDateStr = DateFormat.format("dd MMM yyyy", exportedAtMs).toString()
-            val colWidths = listOf(
-                usableWidth - 280f, // Subject
-                54f,                // MCQ
-                54f,                // Written
-                54f,                // Practical
-                60f,                // Total
-                58f                 // Grade
-            )
 
-            rows.forEachIndexed { index, row ->
-                currentCoroutineContext().ensureActive()
-                val pageInfo = PdfDocument.PageInfo.Builder(
-                    PAGE_WIDTH_PT,
-                    PAGE_HEIGHT_PT,
-                    index + 1
-                ).create()
-                val page = document.startPage(pageInfo)
-                val canvas = page.canvas
-
-                val marksheetRows = buildMarksheetRows(allSubjectsRaw, row)
-                drawStudentMarksheetPage(
-                    canvas = canvas,
-                    logoBitmap = logoBitmap,
-                    row = row,
-                    marksheetRows = marksheetRows,
-                    colWidths = colWidths,
-                    usableWidth = usableWidth,
-                    schoolName = schoolName,
-                    termText = termText,
-                    year = year,
-                    printDate = printDateStr,
-                    pageNumber = index + 1,
-                    totalPages = rows.size
+            val document = PdfDocument()
+            val logoBitmap = loadLogoBitmap(context)
+            try {
+                val usableWidth = PAGE_WIDTH_PT - (MARGIN_X_PT * 2f)
+                val termText = when (term) {
+                    "ARDHOBARSHIK" -> "অর্ধবার্ষিক"
+                    "BARSHIK" -> "বার্ষিক"
+                    "SOMONNITO" -> "সমন্বিত"
+                    else -> term
+                }
+                val printDateStr = DateFormat.format("dd MMM yyyy", exportedAtMs).toString()
+                val colWidths = listOf(
+                    usableWidth - 280f, // Subject
+                    54f,                // MCQ
+                    54f,                // Written
+                    54f,                // Practical
+                    60f,                // Total
+                    58f                 // Grade
                 )
 
-                document.finishPage(page)
-                onProgress?.invoke(index + 1, rows.size)
-            }
+                rows.forEachIndexed { index, row ->
+                    currentCoroutineContext().ensureActive()
+                    val pageInfo = PdfDocument.PageInfo.Builder(
+                        PAGE_WIDTH_PT,
+                        PAGE_HEIGHT_PT,
+                        index + 1
+                    ).create()
+                    val page = document.startPage(pageInfo)
+                    val canvas = page.canvas
 
-            val outputStream = context.contentResolver.openOutputStream(uri)
-                ?: throw IllegalStateException("Could not open selected PDF file.")
-            outputStream.use { stream ->
-                document.writeTo(stream)
+                    val marksheetRows = buildMarksheetRows(allSubjectsRaw, row)
+                    drawStudentMarksheetPage(
+                        canvas = canvas,
+                        logoBitmap = logoBitmap,
+                        row = row,
+                        marksheetRows = marksheetRows,
+                        colWidths = colWidths,
+                        usableWidth = usableWidth,
+                        schoolName = schoolName,
+                        termText = termText,
+                        year = year,
+                        printDate = printDateStr,
+                        pageNumber = index + 1,
+                        totalPages = rows.size
+                    )
+
+                    document.finishPage(page)
+                    onProgress?.invoke(index + 1, rows.size)
+                }
+
+                val outputStream = context.contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("Could not open selected PDF file.")
+                outputStream.use { stream ->
+                    document.writeTo(stream)
+                }
+            } finally {
+                logoBitmap?.recycle()
+                document.close()
             }
-        } finally {
-            logoBitmap?.recycle()
-            document.close()
+        } catch (t: Throwable) {
+            try {
+                DocumentsContract.deleteDocument(context.contentResolver, uri)
+            } catch (_: Throwable) {
+            }
+            throw t
         }
     }
 

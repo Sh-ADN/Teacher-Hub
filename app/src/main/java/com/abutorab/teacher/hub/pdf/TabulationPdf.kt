@@ -10,6 +10,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.text.Layout
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -135,108 +136,116 @@ object TabulationPdf {
         schoolName: String,
         exportedAtMs: Long = System.currentTimeMillis()
     ) {
-        val document = PdfDocument()
-        val logoBitmap = loadLogoBitmap(context)
         try {
-            val usableWidth = PAGE_WIDTH_PT - (MARGIN_HORIZONTAL_PT * 2f)
-            val isSomonnito = term == "SOMONNITO"
-            val colLayout = columnWidths(
-                subjectCount = subjects.size,
-                availableWidth = usableWidth,
-                isSomonnito = isSomonnito
-            )
-            val rowsPerPage = rowsPerPageForLayout()
-            val pages = paginate(rows.size, rowsPerPage)
-            val totalPages = pages.size
+            val document = PdfDocument()
+            val logoBitmap = loadLogoBitmap(context)
+            try {
+                val usableWidth = PAGE_WIDTH_PT - (MARGIN_HORIZONTAL_PT * 2f)
+                val isSomonnito = term == "SOMONNITO"
+                val colLayout = columnWidths(
+                    subjectCount = subjects.size,
+                    availableWidth = usableWidth,
+                    isSomonnito = isSomonnito
+                )
+                val rowsPerPage = rowsPerPageForLayout()
+                val pages = paginate(rows.size, rowsPerPage)
+                val totalPages = pages.size
 
-            val ardhoMap = ardhoMarks.associateBy { it.rollNumber to it.subjectId }
-            val barshikMap = barshikMarks.associateBy { it.rollNumber to it.subjectId }
+                val ardhoMap = ardhoMarks.associateBy { it.rollNumber to it.subjectId }
+                val barshikMap = barshikMarks.associateBy { it.rollNumber to it.subjectId }
 
-            val termDisplay = when (term) {
-                "ARDHOBARSHIK" -> "অর্ধবার্ষিক"
-                "BARSHIK" -> "বার্ষিক"
-                "SOMONNITO" -> "সমন্বিত"
-                else -> term
-            }
-            val printDateStr = DateFormat.format("dd MMM yyyy", exportedAtMs).toString()
-
-            val headers = buildList {
-                add("রোল")
-                add("নাম")
-                subjects.forEach { subj ->
-                    add(PREDEFINED_SUBJECTS.find { it.id == subj.id }?.bengaliTitle ?: subj.title)
+                val termDisplay = when (term) {
+                    "ARDHOBARSHIK" -> "অর্ধবার্ষিক"
+                    "BARSHIK" -> "বার্ষিক"
+                    "SOMONNITO" -> "সমন্বিত"
+                    else -> term
                 }
-                add("মোট")
-                add("জিপিএ")
-                add("গ্রেড")
-                add("মেধা স্থান")
-            }
+                val printDateStr = DateFormat.format("dd MMM yyyy", exportedAtMs).toString()
 
-            pages.forEachIndexed { pageIndex, rowRange ->
-                val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH_PT, PAGE_HEIGHT_PT, pageIndex + 1).create()
-                val page = document.startPage(pageInfo)
-                val canvas = page.canvas
-
-                drawPageHeader(
-                    canvas = canvas,
-                    logoBitmap = logoBitmap,
-                    schoolName = schoolName,
-                    titleLine = "Tabulation Sheet - $termDisplay - $year",
-                    usableWidth = usableWidth
-                )
-
-                val headerTop = MARGIN_TOP_PT + HEADER_BLOCK_HEIGHT_PT
-                drawColumnHeaders(
-                    canvas = canvas,
-                    headers = headers,
-                    widths = colLayout.widths,
-                    fontSizePt = colLayout.fontSizePt,
-                    topY = headerTop
-                )
-
-                var rowTop = headerTop + COLUMN_HEADER_HEIGHT_PT
-                if (rowRange.isEmpty()) {
-                    drawEmptyNotice(canvas, rowTop, usableWidth, colLayout.fontSizePt)
-                } else {
-                    var visualIndex = 0
-                    for (idx in rowRange) {
-                        drawDataRow(
-                            canvas = canvas,
-                            rowData = rows[idx],
-                            subjects = subjects,
-                            ardhoMap = ardhoMap,
-                            barshikMap = barshikMap,
-                            isSomonnito = isSomonnito,
-                            ardhoPercent = ardhoPercent,
-                            widths = colLayout.widths,
-                            fontSizePt = colLayout.fontSizePt,
-                            topY = rowTop,
-                            alternateBg = (visualIndex % 2 == 1)
-                        )
-                        rowTop += ROW_HEIGHT_PT
-                        visualIndex++
+                val headers = buildList {
+                    add("রোল")
+                    add("নাম")
+                    subjects.forEach { subj ->
+                        add(PREDEFINED_SUBJECTS.find { it.id == subj.id }?.bengaliTitle ?: subj.title)
                     }
+                    add("মোট")
+                    add("জিপিএ")
+                    add("গ্রেড")
+                    add("মেধা স্থান")
                 }
 
-                drawPageFooter(
-                    canvas = canvas,
-                    pageNumber = pageIndex + 1,
-                    totalPages = totalPages,
-                    printDate = printDateStr,
-                    usableWidth = usableWidth
-                )
+                pages.forEachIndexed { pageIndex, rowRange ->
+                    val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH_PT, PAGE_HEIGHT_PT, pageIndex + 1).create()
+                    val page = document.startPage(pageInfo)
+                    val canvas = page.canvas
 
-                document.finishPage(page)
-            }
+                    drawPageHeader(
+                        canvas = canvas,
+                        logoBitmap = logoBitmap,
+                        schoolName = schoolName,
+                        titleLine = "Tabulation Sheet - $termDisplay - $year",
+                        usableWidth = usableWidth
+                    )
 
-            val outputStream = context.contentResolver.openOutputStream(uri)
-                ?: throw IllegalStateException("Could not open selected PDF file.")
-            outputStream.use { stream ->
-                document.writeTo(stream)
+                    val headerTop = MARGIN_TOP_PT + HEADER_BLOCK_HEIGHT_PT
+                    drawColumnHeaders(
+                        canvas = canvas,
+                        headers = headers,
+                        widths = colLayout.widths,
+                        fontSizePt = colLayout.fontSizePt,
+                        topY = headerTop
+                    )
+
+                    var rowTop = headerTop + COLUMN_HEADER_HEIGHT_PT
+                    if (rowRange.isEmpty()) {
+                        drawEmptyNotice(canvas, rowTop, usableWidth, colLayout.fontSizePt)
+                    } else {
+                        var visualIndex = 0
+                        for (idx in rowRange) {
+                            drawDataRow(
+                                canvas = canvas,
+                                rowData = rows[idx],
+                                subjects = subjects,
+                                ardhoMap = ardhoMap,
+                                barshikMap = barshikMap,
+                                isSomonnito = isSomonnito,
+                                ardhoPercent = ardhoPercent,
+                                widths = colLayout.widths,
+                                fontSizePt = colLayout.fontSizePt,
+                                topY = rowTop,
+                                alternateBg = (visualIndex % 2 == 1)
+                            )
+                            rowTop += ROW_HEIGHT_PT
+                            visualIndex++
+                        }
+                    }
+
+                    drawPageFooter(
+                        canvas = canvas,
+                        pageNumber = pageIndex + 1,
+                        totalPages = totalPages,
+                        printDate = printDateStr,
+                        usableWidth = usableWidth
+                    )
+
+                    document.finishPage(page)
+                }
+
+                val outputStream = context.contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("Could not open selected PDF file.")
+                outputStream.use { stream ->
+                    document.writeTo(stream)
+                }
+            } finally {
+                logoBitmap?.recycle()
+                document.close()
             }
-        } finally {
-            logoBitmap?.recycle()
-            document.close()
+        } catch (t: Throwable) {
+            try {
+                DocumentsContract.deleteDocument(context.contentResolver, uri)
+            } catch (_: Throwable) {
+            }
+            throw t
         }
     }
 
